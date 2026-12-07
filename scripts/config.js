@@ -67,6 +67,23 @@ function actorItem(uuid) {
   </li>`;
 }
 
+/**
+ * Choice of the world's scenes for the scene link (stored as the scene's UUID). A link that is
+ * not one of them (a compendium scene, or a deleted one) stays selectable as it is.
+ */
+function sceneSelect(current) {
+  const scenes = [...game.scenes].sort((a, b) => a.name.localeCompare(b.name, game.i18n.lang));
+  const option = (value, label) => `<option value="${escapeHTML(value)}" ${value === (current ?? "") ? "selected" : ""}>${escapeHTML(label)}</option>`;
+  const options = [option("", t("Config.SceneNone"))];
+  if ( current && !scenes.some(s => s.uuid === current) ) {
+    let doc = null;
+    try { doc = fromUuidSync(current); } catch { /* deleted or not indexed */ }
+    options.push(option(current, doc?.name ?? t("Config.SceneMissing")));
+  }
+  for ( const scene of scenes ) options.push(option(scene.uuid, scene.active ? `${scene.name} (${t("Config.SceneActive")})` : scene.name));
+  return `<select name="scene" class="atlas-drop" data-accept="Scene">${options.join("")}</select>`;
+}
+
 function questRow(index, q = {}) {
   const status = q.status ?? "open";
   return `<div class="atlas-quest-row">
@@ -151,7 +168,7 @@ function buildConfigForm(m) {
   const quests = Array.isArray(m.quests) ? m.quests : [];
   const links = [
     field(t("Config.Journal"), text("journal", m.journal, `class="atlas-drop" data-accept="JournalEntry,JournalEntryPage" placeholder="${t("Config.DropHere")}"`), t("Config.JournalHint")),
-    field(t("Config.Scene"), text("scene", m.scene, `class="atlas-drop" data-accept="Scene" placeholder="${t("Config.DropHere")}"`), t("Config.SceneHint")),
+    field(t("Config.Scene"), sceneSelect(m.scene), t("Config.SceneHint")),
     stacked(t("Config.Actors"), `
       <ul class="atlas-actor-list atlas-drop-zone" data-accept="Actor">${(m.actors ?? []).map(actorItem).join("")}</ul>
       <input type="hidden" name="actorsJSON" value="${escapeHTML(JSON.stringify(m.actors ?? []))}">`, t("Config.ActorsHint")),
@@ -215,7 +232,14 @@ function activateConfigListeners(root) {
     input.addEventListener("drop", ev => {
       ev.preventDefault();
       const data = compat.TextEditor.getDragEventData(ev);
-      if ( data?.uuid && input.dataset.accept.split(",").includes(data.type) ) input.value = data.uuid;
+      if ( !data?.uuid || !input.dataset.accept.split(",").includes(data.type) ) return;
+      // A choice list gets the dropped document as a choice first (e.g. a scene from a compendium)
+      if ( (input.tagName === "SELECT") && ![...input.options].some(o => o.value === data.uuid) ) {
+        let doc = null;
+        try { doc = fromUuidSync(data.uuid); } catch { /* not indexed */ }
+        input.add(new Option(doc?.name ?? data.uuid, data.uuid));
+      }
+      input.value = data.uuid;
     });
   });
 

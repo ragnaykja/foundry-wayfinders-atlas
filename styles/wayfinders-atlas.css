@@ -136,6 +136,16 @@
 #atlas-state-menu button:hover { background: rgba(255, 255, 255, 0.1); }
 #atlas-state-menu button.active { background: rgba(212, 162, 60, 0.25); }
 #atlas-state-menu button i { width: 16px; text-align: center; }
+#atlas-state-menu .atlas-menu-sub {
+  margin-left: auto;
+  padding-left: 8px;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  opacity: 0.65;
+}
 #atlas-state-menu .atlas-menu-announce {
   display: flex;
   align-items: center;

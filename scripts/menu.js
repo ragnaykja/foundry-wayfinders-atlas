@@ -5,11 +5,24 @@ import { editMarker } from "./config.js";
 /** Remembered for the session: announce reveals from the quick menu? */
 let menuAnnounce = null;
 
-/** GM quick menu to change a marker's discovery state (right-click on the map or the list). */
+/** The world scene a marker links to, or null (none, deleted, or only in a compendium). */
+function linkedScene(marker) {
+  if ( !marker.scene ) return null;
+  let doc = null;
+  try { doc = fromUuidSync(marker.scene); } catch { return null; }
+  return (doc?.documentName === "Scene") && (typeof doc.view === "function") ? doc : null;
+}
+
+/**
+ * GM quick menu for a marker (right-click on the map or the list): change its discovery state,
+ * go to its linked scene or activate it for everyone, edit it.
+ */
 export function showStateMenu(marker, clientX, clientY) {
   closeStateMenu();
   menuAnnounce ??= setting("announceReveal");
   const current = stateOf(marker);
+  const scene = linkedScene(marker);
+  const sceneName = scene ? `<span class="atlas-menu-sub">${escapeHTML(scene.name)}</span>` : "";
   const menu = document.createElement("div");
   menu.id = "atlas-state-menu";
   menu.innerHTML = `
@@ -22,6 +35,14 @@ export function showStateMenu(marker, clientX, clientY) {
       <input type="checkbox" ${menuAnnounce ? "checked" : ""}> ${t("Menu.Announce")}
     </label>
     <hr>
+    ${scene ? `
+      <button type="button" data-action="view-scene" class="${scene.isView ? "active" : ""}">
+        <i class="fa-solid fa-map"></i> ${t("Buttons.ViewScene")} ${sceneName}
+      </button>
+      <button type="button" data-action="activate-scene" class="${scene.active ? "active" : ""}">
+        <i class="fa-solid fa-bullseye"></i> ${t("Buttons.ActivateScene")}
+      </button>
+      <hr>` : ""}
     <button type="button" data-action="edit"><i class="fa-solid fa-pen"></i> ${t("Buttons.Edit")}</button>`;
   document.body.append(menu);
 
@@ -35,7 +56,11 @@ export function showStateMenu(marker, clientX, clientY) {
     const button = ev.target.closest("button");
     if ( !button ) return;
     closeStateMenu();
-    if ( button.dataset.action === "edit" ) return editMarker(marker);
+    const action = button.dataset.action;
+    if ( action === "edit" ) return editMarker(marker);
+    // Only the GM switches over; activating takes all players along
+    if ( action === "view-scene" ) return scene.view();
+    if ( action === "activate-scene" ) return scene.activate();
     setMarkerState(marker, button.dataset.state, { announce: menuAnnounce });
   });
   menu.addEventListener("contextmenu", ev => ev.preventDefault());
