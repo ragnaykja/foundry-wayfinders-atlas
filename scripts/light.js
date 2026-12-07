@@ -24,8 +24,13 @@ function mixColor(a, b, t) {
 
 /** Multiply two colors (a tint over a tint). */
 export function multiplyColor(a, b) {
-  const ch = (c, s) => (c >> s) & 0xFF;
-  return [16, 8, 0].reduce((out, s) => out | (Math.round((ch(a, s) * ch(b, s)) / 255) << s), 0);
+  // Called for thousands of puffs per frame: no closures or arrays here
+  if ( b === 0xFFFFFF ) return a;
+  if ( a === 0xFFFFFF ) return b;
+  const r = Math.round((((a >> 16) & 0xFF) * ((b >> 16) & 0xFF)) / 255);
+  const g = Math.round((((a >> 8) & 0xFF) * ((b >> 8) & 0xFF)) / 255);
+  const bl = Math.round(((a & 0xFF) * (b & 0xFF)) / 255);
+  return (r << 16) | (g << 8) | bl;
 }
 
 /** Seconds per day of the world's calendar (Foundry v13+), else 24 hours. */

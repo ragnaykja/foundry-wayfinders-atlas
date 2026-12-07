@@ -635,7 +635,7 @@ export function cloudNoiseScale(grid = 100) {
 
 /** Brightness of the cloud noise at a scene point (0 = shaded valley, 1 = lit top). */
 function cloudNoiseAt(x, y, grid = 100) {
-  const { field } = getCloudNoise();
+  const field = (noise && !noise.texture.baseTexture?.destroyed) ? noise.field : getCloudNoise().field;
   const tile = grid * NOISE_TILE;
   const px = Math.floor((((x / tile) % 1) + 1) % 1 * NOISE_SIZE);
   const py = Math.floor((((y / tile) % 1) + 1) % 1 * NOISE_SIZE);
@@ -658,8 +658,12 @@ export function puffLook(p, grid = 100) {
 export function cloudTintAt(x, y, grid = 100, rnd = 0.5) {
   const jitter = (((rnd * 7919) % 1) - 0.5) * 0.2;
   const shade = Math.max(0, Math.min(1, cloudNoiseAt(x, y, grid) + jitter));
-  const mix = i => Math.round(palette.dark[i] + ((palette.light[i] - palette.dark[i]) * shade));
-  return (mix(0) << 16) | (mix(1) << 8) | mix(2);
+  // Called for thousands of puffs per frame: no closures or arrays here
+  const d = palette.dark, l = palette.light;
+  const r = Math.round(d[0] + ((l[0] - d[0]) * shade));
+  const g = Math.round(d[1] + ((l[1] - d[1]) * shade));
+  const b = Math.round(d[2] + ((l[2] - d[2]) * shade));
+  return (r << 16) | (g << 8) | b;
 }
 
 let brushTexture = null;

@@ -25,6 +25,12 @@ const SKY_Z_INDEX = 990;
 /** Direction the cloud pattern drifts in (to the right, slightly up). */
 const WIND_DIR = { x: 0.97, y: -0.24 };
 
+/**
+ * Most puffs re-colored per frame while the pattern drifts; the others follow in the next
+ * frames. The pattern moves slowly, so this is invisible, and thousands of puffs stay cheap.
+ */
+const TINT_BUDGET = 2500;
+
 const easeOutBack = p => 1 + (2.70158 * Math.pow(p - 1, 3)) + (1.70158 * Math.pow(p - 1, 2));
 const easeOutCubic = p => 1 - Math.pow(1 - p, 3);
 
@@ -169,6 +175,12 @@ export class AtlasMarkerLayer extends BaseLayer {
   /** The light has to be applied again (world time or settings changed, clouds rebuilt). */
   #lightDirty = true;
 
+  /** Cloud drift speed (grid squares per second), read from the settings with the light. */
+  #drift = 0;
+
+  /** Where re-coloring the drifting puffs goes on in the next frame. */
+  #tintCursor = 0;
+
   markLightDirty() {
     this.#lightDirty = true;
   }
@@ -179,12 +191,13 @@ export class AtlasMarkerLayer extends BaseLayer {
    * The time-of-day light tints clouds and peaks and moves their shadows.
    */
   #updateWeather(covers, time) {
-    const drift = Math.max(0, Number(setting("cloudDrift")) || 0);
     const relight = this.#lightDirty;
     if ( relight ) {
       this.#lightDirty = false;
       this.#light = currentLight();
+      this.#drift = Math.max(0, Number(setting("cloudDrift")) || 0);
     }
+    const drift = this.#drift;
     const light = this.#light;
     const grid = canvas.grid?.size ?? 100;
     const travel = drift * grid * time; // grid squares per second
@@ -197,28 +210,72 @@ export class AtlasMarkerLayer extends BaseLayer {
       if ( drift || relight ) deck.tilePosition.set(deck.atlasOrigin.x + ox, deck.atlasOrigin.y + oy);
       if ( relight ) deck.tint = light.tint;
     }
-    // Puffs take the drifting pattern too - but only those on screen (cheap enough per frame)
+    // Puffs take the drifting pattern too - but only those on screen, a slice per frame
     if ( drift && !relight ) {
-      const view = this.#viewRect(grid);
-      for ( const cover of covers ) {
-        for ( const s of cover.puffs ?? [] ) {
-          if ( (s.visible === false) || (s.home.x < view.x0) || (s.home.x > view.x1) || (s.home.y < view.y0) || (s.home.y > view.y1) ) continue;
-          s.tint = multiplyColor(cloudTintAt(s.home.x - ox, s.home.y - oy, grid, s.rnd), light.tint);
-        }
-      }
+      this.#retintDrifting(covers, ox, oy, grid, light.tint);
       return;
     }
     if ( !relight ) return;
 
     // New light (time of day, settings, rebuilt clouds): recolor all puffs, move shadows
     for ( const cover of covers ) {
-      for ( const s of cover.puffs ?? [] ) s.tint = multiplyColor(cloudTintAt(s.home.x - ox, s.home.y - oy, grid, s.rnd), light.tint);
+      for ( const s of cover.puffs ?? [] ) this.#tintPuff(s, ox, oy, grid, light.tint);
       const shadow = cover.shadow;
       if ( shadow?.atlasBase && !shadow.destroyed ) {
         shadow.position.set(shadow.atlasBase.x + (grid * light.shadow.x), shadow.atlasBase.y + (grid * light.shadow.y));
       }
     }
     if ( relight ) this.peaks?.applyLight(light);
+  }
+
+  /** Color a puff by the (drifted) cloud pattern under it; skips the PIXI update if unchanged. */
+  #tintPuff(s, ox, oy, grid, light) {
+    const tint = multiplyColor(cloudTintAt(s.home.x - ox, s.home.y - oy, grid, s.rnd), light);
+    if ( s.atlasTint === tint ) return;
+    s.atlasTint = tint;
+    s.tint = tint;
+  }
+
+  /**
+   * Re-color the drifting puffs on screen, at most TINT_BUDGET per frame, going on where the last
+   * frame stopped. Chunks the cloud fog hid (off screen) are left out.
+   */
+  #retintDrifting(covers, ox, oy, grid, light) {
+    const lists = [];
+    let total = 0;
+    for ( const cover of covers ) {
+      if ( cover.chunks ) {
+        for ( const chunk of cover.chunks ) {
+          if ( !chunk.container.visible || !chunk.puffs.length ) continue;
+          lists.push(chunk.puffs);
+          total += chunk.puffs.length;
+        }
+      }
+      else if ( cover.puffs?.length ) {
+        lists.push(cover.puffs);
+        total += cover.puffs.length;
+      }
+    }
+    if ( !total ) return;
+    const view = this.#viewRect(grid);
+    const visit = (from, to) => {
+      let base = 0;
+      for ( const list of lists ) {
+        const end = base + list.length;
+        for ( let i = Math.max(from, base); i < Math.min(to, end); i++ ) {
+          const s = list[i - base];
+          if ( (s.visible === false) || (s.home.x < view.x0) || (s.home.x > view.x1) || (s.home.y < view.y0) || (s.home.y > view.y1) ) continue;
+          this.#tintPuff(s, ox, oy, grid, light);
+        }
+        base = end;
+        if ( base >= to ) break;
+      }
+    };
+    const start = this.#tintCursor % total;
+    const end = start + Math.min(total, TINT_BUDGET);
+    visit(start, Math.min(end, total));
+    if ( end > total ) visit(0, end - total);
+    this.#tintCursor = end % total;
   }
 
   /** The part of the scene on screen (with a margin), in scene coordinates. */
@@ -360,9 +417,12 @@ export class AtlasMarkerLayer extends BaseLayer {
 
   /** Bring the cloud fog in line with the scene flags. */
   refreshFog({ animate = true } = {}) {
-    this.markLightDirty();
+    // Only a rebuilt cover needs the light again (re-coloring thousands of puffs on every
+    // explored step is wasted work)
+    const before = this.fog?.cover;
     try { this.fog?.refresh(getFog(), { animate }); }
     catch(err) { console.error(`${MODULE_ID} | Could not draw the cloud fog`, err); }
+    if ( this.fog?.cover !== before ) this.markLightDirty();
     MarkerList.refresh();
   }
 

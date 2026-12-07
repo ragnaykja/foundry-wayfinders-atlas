@@ -3,7 +3,7 @@ import { AtlasMarkerLayer } from "./layer.js";
 import { MarkerList } from "./list.js";
 import { handleReveal, enhanceRevealChat } from "./discovery.js";
 import { handleNoteRequest } from "./notes.js";
-import { showFogDialog } from "./fog.js";
+import { showFogDialog, compactAllFog } from "./fog.js";
 import { initExploration } from "./explore.js";
 import { registerMigrationSettings, migrateLegacy } from "./migration.js";
 
@@ -94,6 +94,8 @@ Hooks.once("init", () => {
 
   initExploration();
   registerMigrationSettings();
+  // Stored fog tidied once (exploring steps that opened nothing, kept by earlier versions)
+  game.settings.register(MODULE_ID, "fogCompacted", { scope: "world", config: false, type: Boolean, default: false });
 
   // Reveal messages in chat pan to the place when clicked
   const chatHook = (game.release?.generation ?? 12) >= 13 ? "renderChatMessageHTML" : "renderChatMessage";
@@ -101,8 +103,10 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("ready", () => {
-  // Data stored under the module's old id ("atlas-markers") is copied over once
-  migrateLegacy();
+  // Data stored under the module's old id ("atlas-markers") is copied over once, then the
+  // stored cloud fog is tidied once
+  migrateLegacy().then(() => compactAllFog())
+    .catch(err => console.error(`${MODULE_ID} | Could not tidy the cloud fog`, err));
   game.socket.on(SOCKET, (payload, senderId) => {
     if ( payload?.action === "reveal" ) handleReveal(payload);
     else if ( payload?.action === "note" ) handleNoteRequest(payload, typeof senderId === "string" ? senderId : undefined);

@@ -24,6 +24,8 @@ const PUFF_TIME = 1500;
 const WALK_SPEED = 6;
 const BASE_FADE = 1200;
 const WIND = { x: 0.6, y: -0.15 };
+/** Puffs are grouped in square chunks of this many grid squares; chunks off screen are skipped. */
+const CHUNK_GRID = 8;
 
 /** Brush radius in scene pixels; remembered for the session. */
 let brushRadius = null;
@@ -110,9 +112,62 @@ export function appendFogStrokes(strokes, scene = canvas.scene, startAs = null) 
       if ( !startAs ) return;
       Object.assign(fog, { enabled: true, initial: startAs, strokes: [] });
     }
+    // Exploring steps through land that is already open are left out
+    const model = strokes.some(s => s.explore) ? FogModel.for(scene)?.sync(fog) : null;
+    if ( model ) {
+      strokes = strokes.filter(stroke => {
+        if ( changesNothing(stroke, model) ) return false;
+        // changesNothing only applies exploring steps; everything else is applied here
+        if ( !stroke.explore || (stroke.mode !== "reveal") ) model.apply(stroke);
+        model.record(stroke);
+        return true;
+      });
+      if ( !strokes.length ) return;
+    }
     fog.strokes.push(...strokes);
     await saveFog(fog, scene);
   });
+}
+
+/**
+ * Remove the exploring steps that opened no cloud from a scene's stored fog (stored by earlier
+ * versions, which kept every step). What the fog shows stays the same.
+ * @returns {Promise<number>}  How many strokes were removed
+ */
+export function compactFog(scene) {
+  let removed = 0;
+  return queueFog(async () => {
+    const fog = getFog(scene);
+    if ( !fog.enabled || !fog.strokes.some(s => s.explore) ) return;
+    const model = FogModel.for(scene);
+    if ( !model ) return;
+    model.reset(fog.initial);
+    const kept = [];
+    for ( const stroke of fog.strokes ) {
+      if ( changesNothing(stroke, model) ) continue;
+      // changesNothing only applies exploring steps; everything else is applied here
+      if ( !stroke.explore || (stroke.mode !== "reveal") ) model.apply(stroke);
+      model.record(stroke);
+      kept.push(stroke);
+    }
+    removed = fog.strokes.length - kept.length;
+    if ( !removed ) return;
+    fog.strokes = kept;
+    await saveFog(fog, scene);
+  }).then(() => removed);
+}
+
+/** Once per world: tidy the stored fog of every scene (active GM only). */
+export async function compactAllFog() {
+  const gm = game.users.activeGM ?? game.users.find(u => u.isGM && u.active);
+  if ( !gm?.isSelf || game.settings.get(MODULE_ID, "fogCompacted") ) return;
+  let removed = 0;
+  for ( const scene of game.scenes ) {
+    try { removed += await compactFog(scene); }
+    catch(err) { console.error(`${MODULE_ID} | Could not tidy the cloud fog of ${scene.name}`, err); }
+  }
+  await game.settings.set(MODULE_ID, "fogCompacted", true);
+  if ( removed ) console.info(`${MODULE_ID} | Cloud fog tidied: ${removed} exploring steps that opened nothing removed`);
 }
 
 const ease = q => 1 - Math.pow(1 - q, 2.2);
@@ -143,6 +198,167 @@ function pathPosition(pts, x, y) {
   return pos;
 }
 
+/** Where the puffs of a scene's cloud fog lie (the same on every client and for every model). */
+function fogLayout(scene, rect, grid) {
+  const points = [rect.x, rect.y, rect.x + rect.width, rect.y, rect.x + rect.width, rect.y + rect.height, rect.x, rect.y + rect.height];
+  return cloudLayout(points, { grid, seed: `${scene.id}-fog`, maxPuffs: MAX_PUFFS, radius: grid * PUFF_RADIUS, spacing: 0.8 });
+}
+
+/** Sort a puff into the bucket grid (`cell` scene pixels per bucket) used to find puffs fast. */
+function addToBucket(buckets, cell, puff) {
+  const key = `${Math.floor(puff.x / cell)},${Math.floor(puff.y / cell)}`;
+  let bucket = buckets.get(key);
+  if ( !bucket ) buckets.set(key, bucket = []);
+  bucket.push(puff);
+}
+
+/**
+ * Call fn for every puff a stroke touches (from point or cell index `from` on): puffs within
+ * the brush (plus a bit, so the gap is as large as the brush), or inside whole cells.
+ * fn(puff, ox, oy, d, inCell) gets the point the puff is pushed away from and its distance.
+ * The cloud cover and the fog model both use this, so they always agree.
+ * @param {object} stroke
+ * @param {number} from
+ * @param {{buckets: Map<string, object[]>, cell: number, R: number}} grid
+ * @param {Function} fn
+ */
+function touchPuffs(stroke, from, { buckets, cell, R }, fn) {
+  if ( stroke.cells ) {
+    for ( const pts of stroke.cells.slice(from) ) {
+      const info = cellInfo(pts);
+      const reach = info.outer + R;
+      const cx0 = Math.floor((info.x - reach) / cell), cx1 = Math.floor((info.x + reach) / cell);
+      const cy0 = Math.floor((info.y - reach) / cell), cy1 = Math.floor((info.y + reach) / cell);
+      for ( let cx = cx0; cx <= cx1; cx++ ) {
+        for ( let cy = cy0; cy <= cy1; cy++ ) {
+          for ( const p of buckets.get(`${cx},${cy}`) ?? [] ) {
+            if ( !pointInPolygon(p.x, p.y, pts) ) continue;
+            fn(p, info.x, info.y, Math.hypot(p.x - info.x, p.y - info.y), true);
+          }
+        }
+      }
+    }
+    return;
+  }
+  const r = stroke.r;
+  const pts = stroke.pts;
+  const segment = (x0, y0, x1, y1) => {
+    const cx0 = Math.floor((Math.min(x0, x1) - r) / cell), cx1 = Math.floor((Math.max(x0, x1) + r) / cell);
+    const cy0 = Math.floor((Math.min(y0, y1) - r) / cell), cy1 = Math.floor((Math.max(y0, y1) + r) / cell);
+    for ( let cx = cx0; cx <= cx1; cx++ ) {
+      for ( let cy = cy0; cy <= cy1; cy++ ) {
+        for ( const p of buckets.get(`${cx},${cy}`) ?? [] ) {
+          const { d, nx, ny } = segmentDistance(p.x, p.y, x0, y0, x1, y1);
+          if ( d > r + (R * 0.25) ) continue;
+          fn(p, nx, ny, d, false);
+        }
+      }
+    }
+  };
+  if ( (from === 0) && (pts.length >= 2) ) segment(pts[0], pts[1], pts[0], pts[1]);
+  for ( let i = Math.max(2, from); i < pts.length; i += 2 ) segment(pts[i - 2], pts[i - 1], pts[i], pts[i + 1]);
+}
+
+/* -------------------------------------------- */
+/*  Fog model: which puffs are covered, without drawing anything  */
+/* -------------------------------------------- */
+
+/**
+ * The cloud fog of a scene as data only: where its puffs lie and which are covered after the
+ * stored strokes. Tells whether a new stroke would change anything, for any scene (not only the
+ * one on the canvas).
+ */
+export class FogModel {
+
+  /**
+   * @param {Scene} scene
+   * @returns {FogModel|null}  null if the scene's size is not known
+   */
+  static for(scene) {
+    const geometry = FogModel.#geometry(scene);
+    if ( !geometry ) return null;
+    const cached = FogModel.#cache.get(scene.id);
+    if ( cached?.key === geometry.key ) return cached;
+    const model = new FogModel(scene, geometry);
+    FogModel.#cache.set(scene.id, model);
+    return model;
+  }
+
+  static #cache = new Map();
+
+  /** Scene rectangle and grid size, as the cloud cover on the canvas uses them. */
+  static #geometry(scene) {
+    const onCanvas = (scene === canvas?.scene) && canvas.dimensions;
+    let dims = onCanvas ? canvas.dimensions : null;
+    try { dims ??= scene.dimensions ?? scene.getDimensions?.(); }
+    catch(err) { return null; }
+    const rect = dims?.sceneRect;
+    if ( !rect?.width || !rect?.height ) return null;
+    const grid = (onCanvas ? canvas.grid?.size : null) ?? scene.grid?.size ?? dims.size ?? 100;
+    return { rect, grid, key: `${rect.x},${rect.y},${rect.width},${rect.height},${grid}` };
+  }
+
+  constructor(scene, { rect, grid, key }) {
+    this.key = key;
+    const { radius, puffs } = fogLayout(scene, rect, grid);
+    this.R = radius;
+    this.cell = radius * 2;
+    this.buckets = new Map();
+    this.puffs = puffs.map(p => {
+      const puff = { x: p.x, y: p.y, target: false };
+      addToBucket(this.buckets, this.cell, puff);
+      return puff;
+    });
+    this.initial = null;
+    /** Ids of the strokes applied, in order. */
+    this.ids = [];
+  }
+
+  /** Back to the initial state, without strokes. */
+  reset(initial) {
+    this.initial = initial;
+    for ( const p of this.puffs ) p.target = initial === "full";
+    this.ids = [];
+  }
+
+  /**
+   * Apply a stroke (its id is not recorded: see `record`).
+   * @returns {number}  How many puffs changed
+   */
+  apply(stroke) {
+    const cover = stroke.mode === "cover";
+    let changed = 0;
+    touchPuffs(stroke, 0, this, p => {
+      if ( p.target === cover ) return;
+      p.target = cover;
+      changed++;
+    });
+    return changed;
+  }
+
+  record(stroke) {
+    this.ids.push(stroke.id);
+  }
+
+  /** Bring the model in line with a stored fog: new strokes are applied, anything else replays. */
+  sync(fog) {
+    const appended = (this.initial === fog.initial) && (fog.strokes.length >= this.ids.length)
+      && this.ids.every((id, i) => fog.strokes[i].id === id);
+    if ( !appended ) this.reset(fog.initial);
+    for ( const stroke of fog.strokes.slice(this.ids.length) ) {
+      this.apply(stroke);
+      this.record(stroke);
+    }
+    return this;
+  }
+}
+
+/**
+ * A token's step only needs storing if it opens some cloud: walking through land that is already
+ * open would change nothing but make the stored fog grow with every step.
+ */
+const changesNothing = (stroke, model) => !!stroke.explore && (stroke.mode === "reveal") && (model.apply(stroke) === 0);
+
 export class CloudFog {
 
   /**
@@ -168,6 +384,12 @@ export class CloudFog {
     /** Stroke being painted right now (GM only, not saved yet). */
     this.active = null;
     this.animations = new Set();
+    /** Running fades of mask stamps; while any runs, the mask shows a live copy. */
+    this.fading = new Set();
+    /** The masks have to be drawn again (at most once per frame, before the canvas renders). */
+    this.maskDirty = false;
+    /** Puff chunks: {container, puffs, x0, y0, x1, y1} */
+    this.chunks = [];
     this.moving = new Set();
     this.dissolving = false;
     this.brushActive = false;
@@ -249,8 +471,7 @@ export class CloudFog {
   #build(initial) {
     this.#clear();
     const rect = canvas.dimensions.sceneRect;
-    const points = [rect.x, rect.y, rect.x + rect.width, rect.y, rect.x + rect.width, rect.y + rect.height, rect.x, rect.y + rect.height];
-    const { radius, puffs } = cloudLayout(points, { grid: this.grid, seed: `${canvas.scene.id}-fog`, maxPuffs: MAX_PUFFS, radius: this.grid * PUFF_RADIUS, spacing: 0.8 });
+    const { radius, puffs } = fogLayout(canvas.scene, rect, this.grid);
     this.R = radius;
     this.cell = radius * 2;
 
@@ -294,13 +515,31 @@ export class CloudFog {
     cover.deck = deck;
     cover.still = true; // thousands of puffs: no per-frame float (the deck texture drifts instead)
 
-    // Puffs: one sprite each, bright and grey parts follow a smooth brightness field
+    // Puffs: one sprite each, bright and grey parts follow a smooth brightness field. They are
+    // grouped in chunks, so the ones off screen cost nothing (no per-sprite culling of thousands)
     const layer = cover.addChild(new PIXI.Container());
     const sprites = [];
+    const chunkSize = this.grid * CHUNK_GRID;
+    const chunks = new Map();
+    const chunkAt = (x, y) => {
+      const cx = Math.floor(x / chunkSize), cy = Math.floor(y / chunkSize);
+      const key = `${cx},${cy}`;
+      let chunk = chunks.get(key);
+      if ( !chunk ) {
+        const container = layer.addChild(new PIXI.Container());
+        container.eventMode = "none";
+        container.interactiveChildren = false;
+        chunk = { container, puffs: [], x0: cx * chunkSize, y0: cy * chunkSize, x1: (cx + 1) * chunkSize, y1: (cy + 1) * chunkSize };
+        chunks.set(key, chunk);
+      }
+      return chunk;
+    };
     this.puffs = puffs.map(p => {
-      const puff = { x: p.x, y: p.y, rnd: p.rnd, on: false, target: false, ox: 0, oy: 0, a: 0, g: 1, anim: null, dx: 0, dy: 0, sprites: [] };
+      const puff = { x: p.x, y: p.y, rnd: p.rnd, on: false, target: false, ox: 0, oy: 0, a: 0, g: 1, anim: null, dx: 0, dy: 0, delayMs: undefined, sprites: [] };
       const look = puffLook(p, this.grid);
-      const s = layer.addChild(new PIXI.Sprite(look.texture));
+      const chunk = chunkAt(p.x, p.y);
+      const s = chunk.container.addChild(new PIXI.Sprite(look.texture));
+      chunk.puffs.push(s);
       s.anchor.set(0.5);
       // Mix of large billows and smaller puffs instead of an even pattern
       const scale = 0.8 + (((p.phase * 7.3) % 1) * 0.55);
@@ -314,23 +553,28 @@ export class CloudFog {
       s.fullAlpha = look.alpha;
       s.fullScale = { x: s.scale.x, y: s.scale.y };
       s.phase = p.phase;
-      s.cullable = true; // skipped by the renderer while off screen
       puff.sprites.push(s);
       sprites.push(s);
       this.#applyPuff(puff);
-      const key = this.#cellKey(p.x, p.y);
-      if ( !this.buckets.has(key) ) this.buckets.set(key, []);
-      this.buckets.get(key).push(puff);
+      addToBucket(this.buckets, this.cell, puff);
       return puff;
     });
     cover.puffs = sprites;
+    this.chunks = [...chunks.values()];
+    cover.chunks = this.chunks; // the layer re-colors only the chunks on screen
+    this.viewKey = null;
     canvas.app.ticker.add(this.#puffTick);
     this.#setBase(initial);
   }
 
-  /** A render texture painted with brush stamps, and a sprite showing it in scene coordinates. */
+  /**
+   * A render texture painted with brush stamps, and a sprite showing it in scene coordinates.
+   * Stamps are baked into the texture once and then thrown away, so a long session of painting
+   * and exploring never makes redrawing the mask any slower.
+   */
   #makeMask(box, k) {
-    const rt = PIXI.RenderTexture.create({ width: Math.ceil(box.width * k), height: Math.ceil(box.height * k) });
+    const size = { width: Math.ceil(box.width * k), height: Math.ceil(box.height * k) };
+    const rt = PIXI.RenderTexture.create(size);
     const stage = new PIXI.Container();
     stage.scale.set(k);
     stage.position.set(-box.x * k, -box.y * k);
@@ -339,17 +583,23 @@ export class CloudFog {
     const sprite = new PIXI.Sprite(rt);
     sprite.position.set(box.x, box.y);
     sprite.scale.set(1 / k);
-    return { rt, stage, fill, stamps, sprite, box };
+    // live: copy of the baked texture with the stamps still fading in on top (created when needed)
+    return { rt, live: null, copy: null, size, stage, fill, stamps, sprite, box, reset: true };
   }
 
   /** Base fill of the masks: everything covered ("full") or nothing ("empty"). Clears all strokes. */
   #setBase(initial) {
     const rect = canvas.dimensions.sceneRect;
+    // Fading stamps are thrown away with all others
+    for ( const tick of this.fading ) this.#stopAnimation(tick);
+    this.fading.clear();
     for ( const m of [this.mask, this.cast] ) {
       m.fill.clear();
       // Both cover the scene itself; puffs on the border reach a little beyond it
       if ( initial === "full" ) m.fill.beginFill(0xFFFFFF, 1).drawRect(rect.x, rect.y, rect.width, rect.height).endFill();
       for ( const s of m.stamps.removeChildren() ) s.destroy();
+      // The next drawing starts the texture over (until then it keeps showing the old state)
+      m.reset = true;
     }
     this.initial = initial;
     this.shown = [];
@@ -370,14 +620,19 @@ export class CloudFog {
     this.#stopAnimations();
     canvas.app?.ticker.remove(this.#puffTick);
     this.moving.clear();
+    this.fading.clear();
+    this.maskDirty = false;
     for ( const m of [this.mask, this.cast] ) {
       if ( !m ) continue;
       m.stage.destroy({ children: true });
+      m.copy?.destroy();
+      m.live?.destroy(true);
       m.rt.destroy(true);
     }
     this.cover?.destroy({ children: true });
     this.cover = this.base = this.mask = this.cast = null;
     this.puffs = [];
+    this.chunks = [];
     this.buckets = new Map();
     this.initial = null;
     this.shown = [];
@@ -410,60 +665,24 @@ export class CloudFog {
   /*  Which puffs a stroke touches                */
   /* -------------------------------------------- */
 
-  #cellKey(x, y) {
-    return `${Math.floor(x / this.cell)},${Math.floor(y / this.cell)}`;
-  }
-
-  /** Mark the puffs a stroke touches as covered or cleared (from point index `from` on). */
+  /** Mark the puffs a stroke touches as covered or cleared (from point or cell index `from` on). */
   #applyStroke(stroke, from = 0, { walk = false } = {}) {
-    if ( stroke.cells ) return this.#applyCells(stroke, from);
     const cover = stroke.mode === "cover";
-    const r = stroke.r;
-    const pts = stroke.pts;
-    const segment = (x0, y0, x1, y1) => {
-      const cx0 = Math.floor((Math.min(x0, x1) - r) / this.cell), cx1 = Math.floor((Math.max(x0, x1) + r) / this.cell);
-      const cy0 = Math.floor((Math.min(y0, y1) - r) / this.cell), cy1 = Math.floor((Math.max(y0, y1) + r) / this.cell);
-      for ( let cx = cx0; cx <= cx1; cx++ ) {
-        for ( let cy = cy0; cy <= cy1; cy++ ) {
-          for ( const p of this.buckets.get(`${cx},${cy}`) ?? [] ) {
-            const { d, nx, ny } = segmentDistance(p.x, p.y, x0, y0, x1, y1);
-            // Also puffs that reach well into the brush, so the gap is as large as the brush
-            if ( d > r + (this.R * 0.25) ) continue;
-            p.target = cover;
-            // Following a walking token: clear shortly before it gets there
-            if ( walk ) p.delayMs = this.#walkDelay(pathPosition(pts, p.x, p.y), r);
-            // Cleared puffs drift away from the brush, with the wind
-            const len = d || 1;
-            p.dx = (d ? (p.x - nx) / len : (Math.random() - 0.5)) + WIND.x;
-            p.dy = (d ? (p.y - ny) / len : (Math.random() - 0.5)) + WIND.y;
-          }
-        }
+    touchPuffs(stroke, from, this, (p, ox, oy, d, inCell) => {
+      p.target = cover;
+      const len = d || 1;
+      if ( inCell ) {
+        // Puffs in a cell drift away from its middle, with the wind
+        p.dx = ((p.x - ox) / len) + WIND.x;
+        p.dy = ((p.y - oy) / len) + WIND.y;
+        return;
       }
-    };
-    if ( (from === 0) && (pts.length >= 2) ) segment(pts[0], pts[1], pts[0], pts[1]);
-    for ( let i = Math.max(2, from); i < pts.length; i += 2 ) segment(pts[i - 2], pts[i - 1], pts[i], pts[i + 1]);
-  }
-
-  /** Mark the puffs inside whole grid cells (from cell index `from` on). */
-  #applyCells(stroke, from = 0) {
-    const cover = stroke.mode === "cover";
-    for ( const pts of stroke.cells.slice(from) ) {
-      const info = cellInfo(pts);
-      const reach = info.outer + this.R;
-      const cx0 = Math.floor((info.x - reach) / this.cell), cx1 = Math.floor((info.x + reach) / this.cell);
-      const cy0 = Math.floor((info.y - reach) / this.cell), cy1 = Math.floor((info.y + reach) / this.cell);
-      for ( let cx = cx0; cx <= cx1; cx++ ) {
-        for ( let cy = cy0; cy <= cy1; cy++ ) {
-          for ( const p of this.buckets.get(`${cx},${cy}`) ?? [] ) {
-            if ( !pointInPolygon(p.x, p.y, pts) ) continue;
-            p.target = cover;
-            const d = Math.hypot(p.x - info.x, p.y - info.y) || 1;
-            p.dx = ((p.x - info.x) / d) + WIND.x;
-            p.dy = ((p.y - info.y) / d) + WIND.y;
-          }
-        }
-      }
-    }
+      // Following a walking token: clear shortly before it gets there
+      if ( walk ) p.delayMs = this.#walkDelay(pathPosition(stroke.pts, p.x, p.y), stroke.r);
+      // Cleared puffs drift away from the brush, with the wind
+      p.dx = (d ? (p.x - ox) / len : (Math.random() - 0.5)) + WIND.x;
+      p.dy = (d ? (p.y - oy) / len : (Math.random() - 0.5)) + WIND.y;
+    });
   }
 
   /* -------------------------------------------- */
@@ -474,10 +693,10 @@ export class CloudFog {
   #sync({ animate = true, spread = 300 } = {}) {
     const now = performance.now();
     for ( const p of this.puffs ) {
+      // A walk delay only counts for this change (set, never deleted: keeps the objects fast)
       const walkDelay = p.delayMs;
-      delete p.delayMs;
+      p.delayMs = undefined;
       if ( p.target === p.on ) continue;
-      if ( walkDelay !== undefined ) p.delayMs = walkDelay;
       p.on = p.target;
       if ( !animate ) {
         Object.assign(p, p.on ? { ox: 0, oy: 0, a: 1, g: 1 } : { ox: 0, oy: 0, a: 0, g: 1 });
@@ -494,18 +713,19 @@ export class CloudFog {
       const dist = this.R * (1.6 + (p.rnd * 2));
       p.anim = {
         start: now,
-        delay: p.delayMs ?? (p.rnd * spread),
+        delay: walkDelay ?? (p.rnd * spread),
         duration: PUFF_TIME * (0.8 + (p.rnd * 0.4)),
         from: { ox: p.ox, oy: p.oy, a: p.a, g: p.g },
         to: p.on ? { ox: 0, oy: 0, a: 1, g: 1 } : { ox: p.dx * dist, oy: p.dy * dist, a: 0, g: 1.6 }
       };
-      delete p.delayMs;
       for ( const s of p.sprites ) s.animating = true;
       this.moving.add(p);
     }
   }
 
   #puffTick = () => {
+    this.#cullChunks();
+    if ( this.maskDirty ) this.#flushMask();
     if ( !this.moving.size ) return;
     const now = performance.now();
     for ( const p of this.moving ) {
@@ -523,6 +743,26 @@ export class CloudFog {
       this.moving.delete(p);
     }
   };
+
+  /**
+   * Hide the puff chunks off screen: the renderer then skips them entirely (no transforms, no
+   * batching). Only recomputed when the view changes.
+   */
+  #cullChunks() {
+    if ( !this.chunks.length ) return;
+    const wt = canvas.stage.worldTransform;
+    const screen = canvas.app.renderer.screen;
+    const key = `${wt.a},${wt.b},${wt.c},${wt.d},${wt.tx},${wt.ty},${screen.width},${screen.height}`;
+    if ( key === this.viewKey ) return;
+    this.viewKey = key;
+    const a = wt.applyInverse({ x: screen.x, y: screen.y });
+    const b = wt.applyInverse({ x: screen.x + screen.width, y: screen.y + screen.height });
+    // Puffs reach beyond their chunk: their size, and how far they drift while animating
+    const margin = this.R * 14;
+    const x0 = Math.min(a.x, b.x) - margin, x1 = Math.max(a.x, b.x) + margin;
+    const y0 = Math.min(a.y, b.y) - margin, y1 = Math.max(a.y, b.y) + margin;
+    for ( const c of this.chunks ) c.container.visible = (c.x1 >= x0) && (c.x0 <= x1) && (c.y1 >= y0) && (c.y0 <= y1);
+  }
 
   #applyPuff(p, { rest = false } = {}) {
     for ( const s of p.sprites ) {
@@ -602,9 +842,38 @@ export class CloudFog {
     return out;
   }
 
+  /** Draw the masks again, once, right before the next frame is rendered. */
   #renderMask() {
+    if ( this.mask ) this.maskDirty = true;
+  }
+
+  /**
+   * Draw the masks. New stamps are baked into the texture for good (only they are drawn, on top
+   * of what is there) and then thrown away. While some stamps still fade in, the mask shows a
+   * live copy instead: the baked texture plus the stamps not baked yet.
+   */
+  #flushMask() {
+    this.maskDirty = false;
     if ( !this.mask ) return;
-    for ( const m of [this.mask, this.cast] ) canvas.app.renderer.render(m.stage, { renderTexture: m.rt, clear: true });
+    const renderer = canvas.app.renderer;
+    const fading = this.fading.size > 0;
+    for ( const m of [this.mask, this.cast] ) {
+      if ( fading ) {
+        m.live ??= PIXI.RenderTexture.create(m.size);
+        if ( !m.reset ) {
+          m.copy ??= new PIXI.Sprite(m.rt);
+          renderer.render(m.copy, { renderTexture: m.live, clear: true });
+        }
+        renderer.render(m.stage, { renderTexture: m.live, clear: m.reset });
+        m.sprite.texture = m.live;
+        continue;
+      }
+      renderer.render(m.stage, { renderTexture: m.rt, clear: m.reset });
+      m.reset = false;
+      m.fill.clear();
+      for ( const s of m.stamps.removeChildren() ) s.destroy();
+      m.sprite.texture = m.rt;
+    }
   }
 
   /* -------------------------------------------- */
@@ -622,6 +891,7 @@ export class CloudFog {
     };
     this.animations.add(tick);
     canvas.app.ticker.add(tick);
+    return tick;
   }
 
   #stopAnimation(tick) {
@@ -645,22 +915,34 @@ export class CloudFog {
   #fadeStampsAlong(stamps, stroke) {
     const delays = stamps.map(s => this.#walkDelay(pathPosition(stroke.pts, s.x, s.y), stroke.r));
     const total = Math.max(...delays, 0) + BASE_FADE;
-    for ( const s of stamps ) s.alpha = 0;
-    this.#animate(total, p => {
-      const elapsed = p * total;
-      stamps.forEach((s, i) => {
-        if ( !s.destroyed ) s.alpha = ease(Math.max(0, Math.min(1, (elapsed - delays[i]) / BASE_FADE)));
-      });
-      this.#renderMask();
-    });
+    this.#fade(stamps, total, elapsed => i => ease(Math.max(0, Math.min(1, (elapsed - delays[i]) / BASE_FADE))));
   }
 
   #fadeStamps(stamps) {
+    this.#fade(stamps, BASE_FADE, elapsed => () => ease(elapsed / BASE_FADE));
+  }
+
+  /**
+   * Fade stamps in. The mask is drawn once per frame however many fades run; once the last one
+   * is done, all stamps are baked into the mask.
+   * @param {PIXI.DisplayObject[]} stamps
+   * @param {number} total                               Duration in ms
+   * @param {(elapsed: number) => (i: number) => number} alphaAt  Alpha of stamp i at a time
+   */
+  #fade(stamps, total, alphaAt) {
+    if ( !stamps.length ) return;
     for ( const s of stamps ) s.alpha = 0;
-    this.#animate(BASE_FADE, p => {
-      for ( const s of stamps ) if ( !s.destroyed ) s.alpha = ease(p);
+    const tick = this.#animate(total, p => {
+      const alpha = alphaAt(p * total);
+      stamps.forEach((s, i) => {
+        if ( !s.destroyed ) s.alpha = alpha(i);
+      });
+      this.#renderMask();
+    }, () => {
+      this.fading.delete(tick);
       this.#renderMask();
     });
+    this.fading.add(tick);
   }
 
   /** The cover appears: clouds roll in, the base follows once they are mostly there. */
