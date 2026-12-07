@@ -220,6 +220,7 @@ export class AtlasMarkerLayer extends BaseLayer {
     // New light (time of day, settings, rebuilt clouds): recolor all puffs, move shadows
     for ( const cover of covers ) {
       for ( const s of cover.puffs ?? [] ) this.#tintPuff(s, ox, oy, grid, light.tint);
+      cover.puffsChanged?.(true);
       const shadow = cover.shadow;
       if ( shadow?.atlasBase && !shadow.destroyed ) {
         shadow.position.set(shadow.atlasBase.x + (grid * light.shadow.x), shadow.atlasBase.y + (grid * light.shadow.y));
@@ -228,12 +229,16 @@ export class AtlasMarkerLayer extends BaseLayer {
     if ( relight ) this.peaks?.applyLight(light);
   }
 
-  /** Color a puff by the (drifted) cloud pattern under it; skips the PIXI update if unchanged. */
+  /**
+   * Color a puff by the (drifted) cloud pattern under it; skips the PIXI update if unchanged.
+   * @returns {boolean} Whether the color changed
+   */
   #tintPuff(s, ox, oy, grid, light) {
     const tint = multiplyColor(cloudTintAt(s.home.x - ox, s.home.y - oy, grid, s.rnd), light);
-    if ( s.atlasTint === tint ) return;
+    if ( s.atlasTint === tint ) return false;
     s.atlasTint = tint;
     s.tint = tint;
+    return true;
   }
 
   /**
@@ -242,17 +247,20 @@ export class AtlasMarkerLayer extends BaseLayer {
    */
   #retintDrifting(covers, ox, oy, grid, light) {
     const lists = [];
+    const owners = []; // the cover of each list, told when its puffs changed color
     let total = 0;
     for ( const cover of covers ) {
       if ( cover.chunks ) {
         for ( const chunk of cover.chunks ) {
           if ( !chunk.container.visible || !chunk.puffs.length ) continue;
           lists.push(chunk.puffs);
+          owners.push(cover);
           total += chunk.puffs.length;
         }
       }
       else if ( cover.puffs?.length ) {
         lists.push(cover.puffs);
+        owners.push(cover);
         total += cover.puffs.length;
       }
     }
@@ -260,13 +268,16 @@ export class AtlasMarkerLayer extends BaseLayer {
     const view = this.#viewRect(grid);
     const visit = (from, to) => {
       let base = 0;
-      for ( const list of lists ) {
+      for ( let l = 0; l < lists.length; l++ ) {
+        const list = lists[l];
         const end = base + list.length;
+        let changed = false;
         for ( let i = Math.max(from, base); i < Math.min(to, end); i++ ) {
           const s = list[i - base];
           if ( (s.visible === false) || (s.home.x < view.x0) || (s.home.x > view.x1) || (s.home.y < view.y0) || (s.home.y > view.y1) ) continue;
-          this.#tintPuff(s, ox, oy, grid, light);
+          if ( this.#tintPuff(s, ox, oy, grid, light) ) changed = true;
         }
+        if ( changed ) owners[l].puffsChanged?.(false);
         base = end;
         if ( base >= to ) break;
       }

@@ -26,6 +26,10 @@ const BASE_FADE = 1200;
 const WIND = { x: 0.6, y: -0.15 };
 /** Puffs are grouped in square chunks of this many grid squares; chunks off screen are skipped. */
 const CHUNK_GRID = 8;
+/** Room the puff picture keeps around the screen (share of its size): small pans need no redraw. */
+const PICTURE_MARGIN = 0.15;
+/** Drifting colors and small pans redraw the puff picture at most this often (ms). */
+const PICTURE_REDRAW_MS = 120;
 
 /** Brush radius in scene pixels; remembered for the session. */
 let brushRadius = null;
@@ -359,6 +363,139 @@ export class FogModel {
  */
 const changesNothing = (stroke, model) => !!stroke.explore && (stroke.mode === "reveal") && (model.apply(stroke) === 0);
 
+/**
+ * The puffs drawn once into a picture of the screen (with some room around it), shown as a single
+ * sprite. Thousands of overlapping puffs then cost one sprite per frame; they are only drawn again
+ * when they change, when the zoom changes or when a pan leaves the picture. Drifting colors and
+ * small pans redraw at most every PICTURE_REDRAW_MS. Drawing happens while the canvas renders,
+ * so the picture always matches the view of the frame.
+ */
+class PuffPicture {
+
+  /**
+   * @param {PIXI.Container} cover   The fog cover; the picture is added to it
+   * @param {PIXI.Container} puffs   The puff chunks; kept out of the scene graph
+   * @param {(rect: {x0: number, y0: number, x1: number, y1: number}) => void} cull  Shows only the chunks in a scene rect
+   */
+  constructor(cover, puffs, cull) {
+    this.cover = cover;
+    this.puffs = puffs;
+    this.cull = cull;
+    this.rt = null;
+    /** Scene → picture pixels at the last drawing, and back. */
+    this.view = new PIXI.Matrix();
+    this.inverse = new PIXI.Matrix();
+    this.margin = { x: 0, y: 0 };
+    /** Puffs changed: draw before the next frame. */
+    this.dirty = true;
+    /** Colors drifted or the view moved a little: draw soon. */
+    this.stale = false;
+    this.drawnAt = 0;
+    this.relative = new PIXI.Matrix();
+    const holder = this.holder = new PIXI.Container();
+    holder.eventMode = "none";
+    holder.interactiveChildren = false;
+    this.sprite = holder.addChild(new PIXI.Sprite(PIXI.Texture.EMPTY));
+    holder.updateTransform = () => this.#place();
+    holder.render = renderer => {
+      if ( !holder.visible || (holder.worldAlpha <= 0) || !holder.renderable ) return;
+      if ( this.#refresh(renderer) ) this.#place();
+      PIXI.Container.prototype.render.call(holder, renderer);
+    };
+    cover.addChild(holder);
+  }
+
+  /** @param {boolean} now  Draw before the next frame (else within PICTURE_REDRAW_MS) */
+  invalidate(now = true) {
+    if ( now ) this.dirty = true;
+    else this.stale = true;
+  }
+
+  /** Picture pixels → scene (as drawn) → screen (as now). */
+  #place() {
+    const holder = this.holder;
+    holder._boundsID++;
+    holder.transform.worldTransform.copyFrom(this.cover.worldTransform).append(this.inverse);
+    holder.transform._worldID++;
+    holder.worldAlpha = holder.alpha * (holder.parent?.worldAlpha ?? 1);
+    for ( const child of holder.children ) if ( child.visible ) child.updateTransform();
+  }
+
+  /** Draw the puffs again if the picture no longer fits the view. @returns {boolean} drawn */
+  #refresh(renderer) {
+    const screen = renderer.screen;
+    const now = performance.now();
+    const mx = Math.ceil(screen.width * PICTURE_MARGIN), my = Math.ceil(screen.height * PICTURE_MARGIN);
+    const width = Math.ceil(screen.width) + (2 * mx), height = Math.ceil(screen.height) + (2 * my);
+    let draw = this.dirty || !this.#fits(width, height);
+    if ( !draw ) {
+      // Picture pixels → screen now: a plain shift as long as the zoom stays
+      const rel = this.relative.copyFrom(this.cover.worldTransform).append(this.inverse);
+      const zoomed = (Math.abs(rel.a - 1) > 1e-4) || (Math.abs(rel.d - 1) > 1e-4) || (Math.abs(rel.b) > 1e-4) || (Math.abs(rel.c) > 1e-4);
+      const x0 = -rel.tx, y0 = -rel.ty; // screen corner in picture pixels
+      const outside = (x0 < 0) || (y0 < 0) || (x0 + screen.width > this.rt.width) || (y0 + screen.height > this.rt.height);
+      if ( zoomed || outside ) draw = true;
+      else if ( (Math.abs(x0 - this.margin.x) > 0.01) || (Math.abs(y0 - this.margin.y) > 0.01) ) this.stale = true;
+    }
+    if ( !draw && !(this.stale && (now - this.drawnAt >= PICTURE_REDRAW_MS)) ) return false;
+    this.#draw(renderer, width, height, mx, my);
+    this.dirty = this.stale = false;
+    this.drawnAt = now;
+    return true;
+  }
+
+  #draw(renderer, width, height, mx, my) {
+    const max = this.#maxSize(renderer);
+    const resolution = Math.min(renderer.resolution, max / width, max / height);
+    if ( !this.#fits(width, height) || (Math.abs(this.rt.baseTexture.resolution - resolution) > 1e-3) ) {
+      this.rt?.destroy(true);
+      this.rt = PIXI.RenderTexture.create({ width, height, resolution });
+      this.sprite.texture = this.rt;
+    }
+    this.margin = { x: mx, y: my };
+    this.view.copyFrom(this.cover.worldTransform);
+    this.view.tx += mx;
+    this.view.ty += my;
+    this.inverse.copyFrom(this.view).invert();
+
+    // Only the chunks in the picture (puffs reach beyond their chunk, and drift while animating)
+    const a = this.inverse.apply({ x: 0, y: 0 }), b = this.inverse.apply({ x: width, y: height });
+    const pad = this.cover.radius * 14;
+    this.cull({ x0: Math.min(a.x, b.x) - pad, y0: Math.min(a.y, b.y) - pad, x1: Math.max(a.x, b.x) + pad, y1: Math.max(a.y, b.y) + pad });
+
+    // Drawing in the middle of the frame: keep and restore the target the canvas renders to
+    renderer.batch.flush();
+    const target = renderer.renderTexture;
+    const current = target.current;
+    const source = target.sourceFrame.clone();
+    const destination = target.destinationFrame.clone();
+    const projection = renderer.projection.transform;
+    const objects = renderer.objectRenderer;
+    const toScreen = objects?.renderingToScreen;
+    renderer.render(this.puffs, { renderTexture: this.rt, clear: true, transform: this.view });
+    if ( objects ) objects.renderingToScreen = toScreen;
+    renderer.projection.transform = projection;
+    target.bind(current, source, destination);
+  }
+
+  /** Whether the picture texture has this size (PIXI may round it a little). */
+  #fits(width, height) {
+    return !!this.rt && (Math.abs(this.rt.width - width) < 1) && (Math.abs(this.rt.height - height) < 1);
+  }
+
+  #maxSize(renderer) {
+    const gl = renderer.gl;
+    this.maxSize ??= gl?.getParameter?.(gl.MAX_TEXTURE_SIZE) || 4096;
+    return this.maxSize;
+  }
+
+  destroy() {
+    this.rt?.destroy(true);
+    this.rt = null;
+    this.puffs.destroy({ children: true });
+  }
+}
+
 export class CloudFog {
 
   /**
@@ -390,6 +527,8 @@ export class CloudFog {
     this.maskDirty = false;
     /** Puff chunks: {container, puffs, x0, y0, x1, y1} */
     this.chunks = [];
+    /** @type {PuffPicture|null} The puffs as one picture of the screen */
+    this.picture = null;
     this.moving = new Set();
     this.dissolving = false;
     this.brushActive = false;
@@ -516,8 +655,9 @@ export class CloudFog {
     cover.still = true; // thousands of puffs: no per-frame float (the deck texture drifts instead)
 
     // Puffs: one sprite each, bright and grey parts follow a smooth brightness field. They are
-    // grouped in chunks, so the ones off screen cost nothing (no per-sprite culling of thousands)
-    const layer = cover.addChild(new PIXI.Container());
+    // grouped in chunks, so the ones off screen cost nothing (no per-sprite culling of thousands),
+    // and drawn into one picture that is shown in their place (see PuffPicture)
+    const layer = new PIXI.Container();
     const sprites = [];
     const chunkSize = this.grid * CHUNK_GRID;
     const chunks = new Map();
@@ -562,7 +702,9 @@ export class CloudFog {
     cover.puffs = sprites;
     this.chunks = [...chunks.values()];
     cover.chunks = this.chunks; // the layer re-colors only the chunks on screen
-    this.viewKey = null;
+    this.picture = new PuffPicture(cover, layer, rect => this.#cullChunks(rect));
+    // The layer tells when it re-colored puffs: right away (new light) or soon (drifting pattern)
+    cover.puffsChanged = now => this.picture?.invalidate(now);
     canvas.app.ticker.add(this.#puffTick);
     this.#setBase(initial);
   }
@@ -629,8 +771,9 @@ export class CloudFog {
       m.live?.destroy(true);
       m.rt.destroy(true);
     }
+    this.picture?.destroy();
     this.cover?.destroy({ children: true });
-    this.cover = this.base = this.mask = this.cast = null;
+    this.cover = this.base = this.mask = this.cast = this.picture = null;
     this.puffs = [];
     this.chunks = [];
     this.buckets = new Map();
@@ -724,7 +867,6 @@ export class CloudFog {
   }
 
   #puffTick = () => {
-    this.#cullChunks();
     if ( this.maskDirty ) this.#flushMask();
     if ( !this.moving.size ) return;
     const now = performance.now();
@@ -745,26 +887,15 @@ export class CloudFog {
   };
 
   /**
-   * Hide the puff chunks off screen: the renderer then skips them entirely (no transforms, no
-   * batching). Only recomputed when the view changes.
+   * Hide the puff chunks outside a scene rect: drawing the puff picture then skips them entirely
+   * (no transforms, no batching).
    */
-  #cullChunks() {
-    if ( !this.chunks.length ) return;
-    const wt = canvas.stage.worldTransform;
-    const screen = canvas.app.renderer.screen;
-    const key = `${wt.a},${wt.b},${wt.c},${wt.d},${wt.tx},${wt.ty},${screen.width},${screen.height}`;
-    if ( key === this.viewKey ) return;
-    this.viewKey = key;
-    const a = wt.applyInverse({ x: screen.x, y: screen.y });
-    const b = wt.applyInverse({ x: screen.x + screen.width, y: screen.y + screen.height });
-    // Puffs reach beyond their chunk: their size, and how far they drift while animating
-    const margin = this.R * 14;
-    const x0 = Math.min(a.x, b.x) - margin, x1 = Math.max(a.x, b.x) + margin;
-    const y0 = Math.min(a.y, b.y) - margin, y1 = Math.max(a.y, b.y) + margin;
+  #cullChunks({ x0, y0, x1, y1 }) {
     for ( const c of this.chunks ) c.container.visible = (c.x1 >= x0) && (c.x0 <= x1) && (c.y1 >= y0) && (c.y0 <= y1);
   }
 
   #applyPuff(p, { rest = false } = {}) {
+    this.picture?.invalidate();
     for ( const s of p.sprites ) {
       s.position.set(s.home.x + p.ox, s.home.y + p.oy);
       s.alpha = s.fullAlpha * p.a;
