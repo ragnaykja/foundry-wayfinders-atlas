@@ -138,7 +138,7 @@ export function appendFogStrokes(strokes, scene = canvas.scene, startAs = null) 
  * versions, which kept every step). What the fog shows stays the same.
  * @returns {Promise<number>}  How many strokes were removed
  */
-export function compactFog(scene) {
+function compactFog(scene) {
   let removed = 0;
   return queueFog(async () => {
     const fog = getFog(scene);
@@ -272,7 +272,7 @@ function touchPuffs(stroke, from, { buckets, cell, R }, fn) {
  * stored strokes. Tells whether a new stroke would change anything, for any scene (not only the
  * one on the canvas).
  */
-export class FogModel {
+class FogModel {
 
   /**
    * @param {Scene} scene

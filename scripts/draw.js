@@ -460,12 +460,10 @@ function makePuffTexture(index) {
   return PIXI.Texture.from(cnv);
 }
 
-/** Brightest and darkest cloud color. */
 /** Neutral cloud colors (brightest top, darkest valley), used without a map image. */
 const NEUTRAL_PALETTE = { light: [255, 255, 255], dark: [146, 156, 176] };
 let palette = NEUTRAL_PALETTE;
 
-const toInt = rgb => (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
 const mixRGB = (a, b, f) => a.map((v, i) => Math.round(v + ((b[i] - v) * f)));
 
 /**
