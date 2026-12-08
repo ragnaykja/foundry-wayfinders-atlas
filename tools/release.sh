@@ -4,10 +4,14 @@
 #
 #   tools/release.sh patch|minor|major|X.Y.Z [-n "Release notes"] [--dry-run]
 #
+# Release notes: -n, else the "## [Unveröffentlicht]" section of CHANGELOG.md, else the commit
+# subjects since the last tag. CHANGELOG.md gets a "## X.Y.Z – date" section either way (the
+# unreleased changes move under it, or the notes are added), and an empty unreleased section.
+#
 # Steps:
 #   1. Safety checks: clean tree on main, commit identity is the GitHub noreply
 #      address, no email addresses in history or tracked files.
-#   2. Set version + download URL in module.json, commit, tag vX.Y.Z, push.
+#   2. Set version + download URL in module.json, date the changelog, commit, tag vX.Y.Z, push.
 #   3. Build module.zip, create the GitHub release as your own account
 #      (token from the git credential store) and upload module.json + module.zip.
 #   4. Check that the manifest URL serves the new version.
@@ -80,11 +84,47 @@ git fetch -q origin main
   || die "origin/main has commits you don't have – pull first"
 
 # ---------------------------------------------------------------- notes
+CHANGELOG=CHANGELOG.md
+UNRELEASED_RE='^## \[?(Unreleased|Unveröffentlicht)\]?[[:space:]]*$'
+# The changes written under the unreleased heading (without blank lines around them)
+UNRELEASED=""
+if [ -f "$CHANGELOG" ]; then
+  UNRELEASED=$(RE="$UNRELEASED_RE" awk '
+    $0 ~ ENVIRON["RE"] { on = 1; next }
+    /^## / { if ( on ) exit }
+    on { buf[++n] = $0 }
+    END {
+      s = 1; while ( s <= n && buf[s] ~ /^[[:space:]]*$/ ) s++
+      e = n; while ( e >= s && buf[e] ~ /^[[:space:]]*$/ ) e--
+      for ( i = s; i <= e; i++ ) print buf[i]
+    }' "$CHANGELOG")
+fi
 PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+if [ -z "$NOTES" ] && [ -n "$UNRELEASED" ]; then NOTES="$UNRELEASED"; fi
 if [ -z "$NOTES" ]; then
   RANGE=${PREV_TAG:+$PREV_TAG..HEAD}
   NOTES=$(git log --format='- %s' ${RANGE:-HEAD} | grep -v '^- Release v' || true)
 fi
+
+# CHANGELOG.md with the new version: a fresh unreleased heading on top, then the version with
+# today's date. Its text is what was unreleased, or else the release notes.
+write_changelog() {
+  [ -f "$CHANGELOG" ] || printf '# Changelog\n\n## [Unveröffentlicht]\n' > "$CHANGELOG"
+  if grep -Eq "^## \[?v?$VERSION\]?([[:space:]]|$)" "$CHANGELOG"; then cp "$CHANGELOG" "$1"; return 0; fi
+  local insert=""
+  [ -n "$UNRELEASED" ] || insert="$NOTES"
+  RE="$UNRELEASED_RE" HEAD_LINE="## $VERSION – $(date +%Y-%m-%d)" INSERT="$insert" awk '
+    function block() {
+      print ENVIRON["HEAD_LINE"]; print ""
+      if ( ENVIRON["INSERT"] != "" ) { print ENVIRON["INSERT"]; print "" }
+    }
+    $0 ~ ENVIRON["RE"] && !done { print; print ""; block(); done = 1; skip = 1; next }
+    /^## / && !done { print "## [Unveröffentlicht]"; print ""; block(); done = 1 }
+    skip && /^[[:space:]]*$/ { next }
+    { skip = 0; print }
+    END { if ( !done ) { print ""; print "## [Unveröffentlicht]"; print ""; block() } }
+  ' "$CHANGELOG" > "$1"
+}
 BODY_TEXT=$(printf '%s\n\n**Manifest-URL:**\n```\n%s\n```\n' "$NOTES" "$MANIFEST_URL")
 
 WORK=$(mktemp -d)
@@ -95,6 +135,8 @@ if [ "$DRY_RUN" = 1 ]; then
   # shellcheck disable=SC2086
   git archive --format=zip -o "$WORK/module.zip" HEAD $PATHS
   info "Dry run – nothing changed or published."
+  write_changelog "$WORK/CHANGELOG.md"
+  echo "  CHANGELOG.md would begin with:"; sed -n '1,14p' "$WORK/CHANGELOG.md" | sed 's/^/    /'
   echo "  Package contents:"; unzip -Z1 "$WORK/module.zip" | sed 's/^/    /'
   echo "  Release notes:"; printf '%s\n' "$BODY_TEXT" | sed 's/^/    /'
   exit 0
@@ -108,7 +150,9 @@ curl -sf -o /dev/null -H "Authorization: Bearer $TOKEN" "$API" || die "GitHub to
 # ---------------------------------------------------------------- bump, commit, tag, push
 jq --arg v "$VERSION" --arg d "$DOWNLOAD_URL" '.version = $v | .download = $d' module.json > "$WORK/module.json"
 cp "$WORK/module.json" module.json
-git add module.json
+write_changelog "$WORK/CHANGELOG.md"
+cp "$WORK/CHANGELOG.md" "$CHANGELOG"
+git add module.json "$CHANGELOG"
 git commit -q -m "Release $TAG"
 git tag "$TAG"
 git push -q origin main

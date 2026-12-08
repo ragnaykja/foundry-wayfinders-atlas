@@ -87,6 +87,7 @@
       "Name": "Name",
       "Category": "Category",
       "CategoryPlaceholder": "e.g. Kingdom of Arden, Taverns",
+      "CategoryChoose": "Choose an existing category",
       "CategoryHint": "Shown in the legend, where players can toggle categories.",
       "Tier": "Detail tier",
       "TierHint": "Higher tiers only appear when zooming in.",
@@ -151,6 +152,11 @@
       "TitleEdit": "Edit note",
       "Private": "private"
     },
+    "Changelog": {
+      "Title": "Wayfinder's Atlas – Changelog",
+      "TitleNew": "Wayfinder's Atlas {version} – What's new",
+      "LoadFailed": "The changelog could not be loaded."
+    },
     "Buttons": {
       "Save": "Save",
       "Delete": "Delete",
@@ -161,6 +167,7 @@
       "ActivateScene": "Activate for everyone",
       "Edit": "Edit",
       "Browse": "Browse",
+      "RemoveImage": "Remove image",
       "SaveTemplate": "As template"
     },
     "Notify": {
@@ -249,6 +256,19 @@
       "timeOfDay": {
         "Name": "Light follows game time",
         "Hint": "Clouds and peaks are lit warm in the morning, orange in the evening and blue at night according to Foundry's game time; their shadows move with the sun. Note: game time 0 is midnight."
+      },
+      "changelogOnUpdate": {
+        "Name": "Show what's new after updates (GM)",
+        "Hint": "After the module was updated, Foundry shows the GM once what is new."
+      },
+      "changelog": {
+        "Name": "Changelog",
+        "Label": "Open changelog",
+        "Hint": "All changes of the module, version by version."
+      },
+      "unknownOpacity": {
+        "Name": "Opacity of unknown places (GM)",
+        "Hint": "How clearly the GM sees markers the players don't know yet. Players don't see them at all."
       },
       "privateNoteOpacity": {
         "Name": "Opacity of players' private notes (GM)",

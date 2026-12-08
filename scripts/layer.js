@@ -841,7 +841,7 @@ export class AtlasMarkerLayer extends BaseLayer {
       add(this.#buildRumor(m), { passive: isGM, alpha: isGM ? 0.8 : 1 });
       if ( isGM ) add(this.#buildReal(m, textures, state), { alpha: 0.5 });
     }
-    else add(this.#buildReal(m, textures, state), { alpha: (state === "unknown") ? 0.35 : 1 });
+    else add(this.#buildReal(m, textures, state), { alpha: (state === "unknown") ? (Number(setting("unknownOpacity")) || 0.6) : 1 });
     return objects;
   }
 

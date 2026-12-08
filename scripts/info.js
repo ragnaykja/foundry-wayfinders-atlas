@@ -54,8 +54,8 @@ export function hoverCardHTML(marker) {
   const state = stateOf(marker);
   const asRumor = !isGM && isRumor(marker);
   const name = viewName(marker);
-  const meta = [t(`Types.${marker.type}`)];
-  if ( marker.category && !asRumor ) meta.unshift(marker.category);
+  // The category says what it is; the type (its icon is shown anyway) only when there is none
+  const meta = [(marker.category && !asRumor) ? marker.category : t(`Types.${marker.type}`)];
   if ( marker.owner ) meta.push(game.users.get(marker.owner)?.name ?? "");
   if ( marker.owner && !marker.shared ) meta.push(t("Note.Private"));
   const stateBadge = (isGM || state !== "known") && !marker.owner
@@ -110,8 +110,7 @@ export async function showMarkerInfo(marker) {
   const rumor = isRumor(marker) ? await enrich(marker.rumorText) : "";
   const description = asRumor ? "" : await enrich(marker.description);
 
-  const typeLabel = t(`Types.${marker.type}`);
-  const meta = [marker.category && !asRumor ? escapeHTML(marker.category) : "", typeLabel].filter(Boolean).join(" · ");
+  const meta = escapeHTML((marker.category && !asRumor) ? marker.category : t(`Types.${marker.type}`));
   const stateBadge = ((state === "known") || marker.owner) ? ""
     : `<span class="atlas-state-badge atlas-state-${state}"><i class="fa-solid ${STATE_ICONS[state]}"></i> ${t(`States.${state}`)}</span>`;
 

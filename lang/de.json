@@ -87,6 +87,7 @@
       "Name": "Name",
       "Category": "Kategorie",
       "CategoryPlaceholder": "z. B. Königreich Arden, Tavernen",
+      "CategoryChoose": "Vorhandene Kategorie wählen",
       "CategoryHint": "Erscheint in der Legende. Spieler können Kategorien dort ein- und ausblenden.",
       "Tier": "Detailstufe",
       "TierHint": "Höhere Stufen erscheinen erst beim Hineinzoomen.",
@@ -151,6 +152,11 @@
       "TitleEdit": "Notiz bearbeiten",
       "Private": "privat"
     },
+    "Changelog": {
+      "Title": "Wayfinder's Atlas – Changelog",
+      "TitleNew": "Wayfinder's Atlas {version} – Neuigkeiten",
+      "LoadFailed": "Der Changelog konnte nicht geladen werden."
+    },
     "Buttons": {
       "Save": "Speichern",
       "Delete": "Löschen",
@@ -161,6 +167,7 @@
       "ActivateScene": "Für alle aktivieren",
       "Edit": "Bearbeiten",
       "Browse": "Durchsuchen",
+      "RemoveImage": "Bild entfernen",
       "SaveTemplate": "Als Vorlage"
     },
     "Notify": {
@@ -249,6 +256,19 @@
       "timeOfDay": {
         "Name": "Licht folgt der Spielzeit",
         "Hint": "Wolken und Gipfel werden je nach Foundry-Spielzeit morgens warm, abends orange und nachts blau beleuchtet, ihre Schatten wandern mit der Sonne. Achtung: Spielzeit 0 ist Mitternacht."
+      },
+      "changelogOnUpdate": {
+        "Name": "Neuigkeiten nach Updates zeigen (GM)",
+        "Hint": "Nach einem Update des Moduls zeigt Foundry dem GM einmal, was neu ist."
+      },
+      "changelog": {
+        "Name": "Changelog",
+        "Label": "Changelog öffnen",
+        "Hint": "Alle Änderungen des Moduls, Version für Version."
+      },
+      "unknownOpacity": {
+        "Name": "Deckkraft unbekannter Orte (GM)",
+        "Hint": "Wie deutlich der GM Marker sieht, die den Spielern noch unbekannt sind. Spieler sehen sie gar nicht."
       },
       "privateNoteOpacity": {
         "Name": "Deckkraft privater Spieler-Notizen (GM)",

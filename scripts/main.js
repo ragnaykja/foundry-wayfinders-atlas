@@ -6,6 +6,7 @@ import { handleNoteRequest } from "./notes.js";
 import { showFogDialog, compactAllFog } from "./fog.js";
 import { initExploration } from "./explore.js";
 import { registerMigrationSettings, migrateLegacy } from "./migration.js";
+import { registerChangelog, changelogOnReady } from "./changelog.js";
 
 const refreshVisibility = () => {
   canvas?.[LAYER_NAME]?.updateVisibility();
@@ -57,6 +58,17 @@ Hooks.once("init", () => {
     default: 0.3,
     range: { min: 0.05, max: 1, step: 0.05 }
   });
+  // GM: how clearly places the players don't know yet are drawn
+  game.settings.register(MODULE_ID, "unknownOpacity", {
+    name: "ATLAS.Settings.unknownOpacity.Name",
+    hint: "ATLAS.Settings.unknownOpacity.Hint",
+    scope: "world",
+    config: true,
+    type: Number,
+    default: 0.6,
+    range: { min: 0.1, max: 1, step: 0.05 },
+    onChange: () => canvas?.[LAYER_NAME]?.refreshMarkers()
+  });
 
   // GM: players' private notes, shown translucent in the player's color (toggle + opacity per client)
   const refreshNotes = () => {
@@ -94,6 +106,7 @@ Hooks.once("init", () => {
 
   initExploration();
   registerMigrationSettings();
+  registerChangelog();
   // Stored fog tidied once (exploring steps that opened nothing, kept by earlier versions)
   game.settings.register(MODULE_ID, "fogCompacted", { scope: "world", config: false, type: Boolean, default: false });
 
@@ -107,6 +120,8 @@ Hooks.once("ready", () => {
   // stored cloud fog is tidied once
   migrateLegacy().then(() => compactAllFog())
     .catch(err => console.error(`${MODULE_ID} | Could not tidy the cloud fog`, err));
+  // After an update: what is new (GM, once per version)
+  changelogOnReady().catch(err => console.error(`${MODULE_ID} | Could not show the changelog`, err));
   game.socket.on(SOCKET, (payload, senderId) => {
     if ( payload?.action === "reveal" ) handleReveal(payload);
     else if ( payload?.action === "note" ) handleNoteRequest(payload, typeof senderId === "string" ? senderId : undefined);

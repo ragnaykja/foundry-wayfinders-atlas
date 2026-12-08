@@ -33,6 +33,38 @@
 .atlas-markers-config .atlas-inline { flex: 0 0 auto; margin-left: 8px; }
 .atlas-markers-config input[type="color"] { flex: 0 0 48px; height: 26px; padding: 0 2px; }
 .atlas-markers-config .atlas-browse { flex: 0 0 32px; }
+.atlas-markers-config .atlas-clear { flex: 0 0 32px; }
+.atlas-markers-config .atlas-combo { position: relative; flex: 1; display: flex; gap: 4px; }
+.atlas-markers-config .atlas-combo input { flex: 1; }
+.atlas-markers-config .atlas-combo-toggle { flex: 0 0 32px; }
+.atlas-markers-config .atlas-combo-list {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  margin: 2px 0 0;
+  padding: 2px 0;
+  list-style: none;
+  max-height: 200px;
+  overflow-y: auto;
+  background: #1c1b22;
+  border: 1px solid rgba(214, 175, 92, 0.5);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+.atlas-markers-config .atlas-combo-list[hidden] { display: none; }
+.atlas-markers-config .atlas-combo-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+  color: #eee;
+}
+.atlas-markers-config .atlas-combo-list li[hidden] { display: none; }
+.atlas-markers-config .atlas-combo-list li:hover { background: rgba(214, 175, 92, 0.25); }
+.atlas-markers-config .atlas-combo-dot { flex: 0 0 10px; height: 10px; border-radius: 50%; }
 
 /* Info popup */
 .atlas-markers-info .atlas-info-type {
@@ -438,3 +470,10 @@
 }
 .atlas-chat-show.clickable { cursor: pointer; }
 .atlas-chat-show:hover { background: rgba(255, 255, 255, 0.4); text-shadow: none; }
+
+/* Changelog */
+.atlas-changelog .atlas-changelog-body { max-height: 65vh; overflow-y: auto; padding-right: 6px; line-height: 1.45; }
+.atlas-changelog .atlas-changelog-body section + section { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(214, 175, 92, 0.3); }
+.atlas-changelog .atlas-changelog-body h2 { margin: 0 0 4px; font-size: 18px; border: none; }
+.atlas-changelog .atlas-changelog-body p { margin: 4px 0; }
+.atlas-changelog .atlas-changelog-body ul { margin: 2px 0 6px; padding-left: 20px; }

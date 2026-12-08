@@ -34,6 +34,21 @@ const select = (name, values, current, labelKey) => `<select name="${name}">${va
 }).join("")}</select>`;
 const checkbox = (name, checked) => `<input type="checkbox" name="${name}" ${checked ? "checked" : ""}>`;
 const browse = target => `<button type="button" class="atlas-browse" data-target="${target}" data-tooltip="${t("Buttons.Browse")}"><i class="fa-solid fa-file-import"></i></button>`;
+const clear = (target, tooltip) => `<button type="button" class="atlas-clear" data-target="${target}" data-tooltip="${tooltip}"><i class="fa-solid fa-xmark"></i></button>`;
+
+/**
+ * Free text with an optional choice of the categories already in use: typing filters the
+ * choices, the arrow shows all of them.
+ */
+function categoryInput(current, categories) {
+  const items = categories.map(c => `<li data-value="${escapeHTML(c.name)}">
+    <span class="atlas-combo-dot" style="background: ${escapeHTML(c.color || "#888888")}"></span>${escapeHTML(c.name)}</li>`).join("");
+  return `<div class="atlas-combo">
+    ${text("category", current, `autocomplete="off" placeholder="${t("Config.CategoryPlaceholder")}"`)}
+    ${categories.length ? `<button type="button" class="atlas-combo-toggle" data-tooltip="${t("Config.CategoryChoose")}"><i class="fa-solid fa-chevron-down"></i></button>` : ""}
+    <ul class="atlas-combo-list" hidden>${items}</ul>
+  </div>`;
+}
 
 function glyphPicker(current) {
   const buttons = GLYPHS.map(g => `
@@ -106,13 +121,11 @@ function buildConfigForm(m) {
   // --- General
   const general = [
     field(t("Config.Name"), text("name", m.name, "autofocus")),
-    field(t("Config.Category"), `${text("category", m.category, `list="atlas-categories" placeholder="${t("Config.CategoryPlaceholder")}"`)}
-      <datalist id="atlas-categories">${categories.map(c => `<option value="${escapeHTML(c.name)}">`).join("")}</datalist>`,
-    t("Config.CategoryHint")),
+    field(t("Config.Category"), categoryInput(m.category, categories), t("Config.CategoryHint")),
     field(t("Config.Tier"), select("tier", TIERS, tierOf(m), "Tiers"), t("Config.TierHint")),
     stacked(t("Config.Description"), `<textarea name="description" rows="5">${escapeHTML(m.description)}</textarea>`, t("Config.DescriptionHint")),
     field(t("Config.Image"), `<img class="atlas-image-preview" src="${escapeHTML(m.image || "")}" ${m.image ? "" : "hidden"}>
-      ${text("image", m.image, `placeholder="${t("Config.ImagePlaceholder")}"`)} ${browse("image")}`, t("Config.ImageHint"))
+      ${text("image", m.image, `placeholder="${t("Config.ImagePlaceholder")}"`)} ${browse("image")} ${clear("image", t("Buttons.RemoveImage"))}`, t("Config.ImageHint"))
   ].join("");
 
   // --- Look
@@ -220,6 +233,12 @@ function activateConfigListeners(root) {
       }
     }).render(true);
   }));
+  form.querySelectorAll(".atlas-clear").forEach(button => button.addEventListener("click", () => {
+    const input = $(`[name=${button.dataset.target}]`);
+    input.value = "";
+    input.dispatchEvent(new Event("change"));
+  }));
+  activateCategoryChoice(form);
   const image = $("[name=image]"), preview = $(".atlas-image-preview");
   image?.addEventListener("change", () => {
     preview.src = image.value;
@@ -284,6 +303,55 @@ function activateConfigListeners(root) {
   });
 }
 
+/** The category field: its own choice list (a datalist only offers entries matching the text). */
+function activateCategoryChoice(form) {
+  const combo = form.querySelector(".atlas-combo");
+  const list = combo?.querySelector(".atlas-combo-list");
+  if ( !list?.children.length ) return;
+  const input = combo.querySelector("input");
+  const items = [...list.children];
+  const open = (filter = "") => {
+    const q = filter.trim().toLowerCase();
+    let any = false;
+    for ( const li of items ) {
+      li.hidden = !!q && !li.dataset.value.toLowerCase().includes(q);
+      any ||= !li.hidden;
+    }
+    list.hidden = !any;
+  };
+  const close = () => { list.hidden = true; };
+  const toggle = combo.querySelector(".atlas-combo-toggle");
+  // Keep the focus in the field (no blur that would close the list right away)
+  toggle.addEventListener("mousedown", ev => ev.preventDefault());
+  toggle.addEventListener("click", () => {
+    if ( list.hidden ) {
+      open();
+      input.focus();
+    }
+    else close();
+  });
+  input.addEventListener("input", () => open(input.value));
+  input.addEventListener("blur", close);
+  input.addEventListener("keydown", ev => {
+    if ( (ev.key === "ArrowDown") && list.hidden ) {
+      ev.preventDefault();
+      open();
+    }
+    else if ( (ev.key === "Escape") && !list.hidden ) {
+      ev.stopPropagation(); // close the list, not the dialog
+      close();
+    }
+  });
+  list.addEventListener("mousedown", ev => {
+    const li = ev.target.closest("li");
+    if ( !li ) return;
+    ev.preventDefault();
+    input.value = li.dataset.value;
+    input.dispatchEvent(new Event("change"));
+    close();
+  });
+}
+
 function activateGlyphPicker(form) {
   const input = form.querySelector("[name=glyph]");
   form.querySelectorAll(".atlas-glyph").forEach(button => button.addEventListener("click", () => {
@@ -302,6 +370,12 @@ const currentMarker = id => getMarkers().find(m => m.id === id);
 /** Read the dialog form into marker fields. */
 function readForm(button) {
   const data = foundry.utils.expandObject(new compat.FormDataExtended(button.form).object);
+  // An emptied field must clear the value (e.g. remove the image), even if the form data leaves
+  // it out or as null
+  for ( const el of button.form.elements ) {
+    if ( !el.name || el.disabled || el.name.includes(".") || ["checkbox", "radio", "button", "submit"].includes(el.type) ) continue;
+    if ( (data[el.name] === undefined) || (data[el.name] === null) ) data[el.name] = el.value;
+  }
   const quests = Object.values(data.quests ?? {})
     .map(q => ({ text: String(q.text ?? "").trim(), status: q.status ?? "open", secret: !!q.secret }))
     .filter(q => q.text);
