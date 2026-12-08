@@ -4,6 +4,8 @@ Neue Einträge kommen unter „Unveröffentlicht“; das Release-Skript macht da
 
 ## [Unveröffentlicht]
 
+## 0.8.2 – 2026-12-08
+
 **Neu**
 - Einstellung „Deckkraft unbekannter Orte (GM)“: wie deutlich der GM Marker sieht, die den Spielern noch unbekannt sind (Standard jetzt 60 % statt fest 35 %).
 - Changelog: Nach einem Update zeigt Foundry dem GM einmal, was neu ist. In den Moduleinstellungen lässt sich der Changelog jederzeit öffnen.
