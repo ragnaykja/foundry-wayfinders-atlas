@@ -138,7 +138,7 @@ publish_beta() { # ref version title notes
     id=$(jq -r .id "$WORK/resp.json")
   fi
   upload_assets "$id" "$dir"
-  for _ in 1 2 3 4 5; do
+  for _ in $(seq 20); do
     live=$(curl -sL "$BETA_MANIFEST_URL" | jq -r .version 2>/dev/null || true)
     [ "$live" = "$version" ] && break
     sleep 3
@@ -305,7 +305,7 @@ ok "Uploaded module.json and module.zip"
 
 # ---------------------------------------------------------------- verify
 LIVE=""
-for _ in 1 2 3 4 5; do
+for _ in $(seq 20); do
   LIVE=$(curl -sL "$MANIFEST_URL" | jq -r .version 2>/dev/null || true)
   [ "$LIVE" = "$VERSION" ] && break
   sleep 3
