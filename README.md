@@ -205,6 +205,14 @@ In Foundry unter *Add-on-Module → Modul installieren* diese Manifest-URL einf�
 https://github.com/ragnaykja/foundry-wayfinders-atlas/releases/latest/download/module.json
 ```
 
+**Beta-Kanal** (nur für Test-Server, kann unfertig sein): Statt der obigen diese Manifest-URL verwenden. Foundry holt dann über *Aktualisieren* jede Testversion und danach auch jede stabile Version.
+
+```
+https://github.com/ragnaykja/foundry-wayfinders-atlas/releases/download/beta/module.json
+```
+
+Zurück zum stabilen Kanal: Modul löschen und mit der normalen Manifest-URL neu installieren. Welten und Marker bleiben dabei erhalten.
+
 Für die Entwicklung den Ordner in das `modules`-Verzeichnis der Foundry-Daten verlinken. Der Ordnername muss der Modul-ID entsprechen:
 
 ```bash
