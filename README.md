@@ -53,6 +53,7 @@ Beim Zeichnen entfernt Rechtsklick oder Backspace den letzten Punkt, Esc bricht 
 - **Beschriftungen:** jede Foundry-Schriftart, Zeichenabstand, Drehung, Banner-Stil, auf Wunsch entlang einer Kurve.
 - **Detailstufen:** Stufe 1 ist immer sichtbar, Stufe 2–4 erscheinen erst beim Hineinzoomen. Die Spielleitung sieht in der Kartenmarker-Ebene immer alles.
 - **Kategorien:** erscheinen in der Legende. Jeder Spieler kann sie für sich ein- und ausblenden.
+- **Live-Vorschau:** Änderungen im Bearbeiten-Fenster erscheinen sofort auf der Karte. Erst „Speichern“ übernimmt sie, „Abbrechen“ stellt den alten Stand wieder her.
 
 ### Punkte bearbeiten
 

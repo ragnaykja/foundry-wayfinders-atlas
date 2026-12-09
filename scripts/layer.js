@@ -64,6 +64,14 @@ export class AtlasMarkerLayer extends BaseLayer {
   /** Markers of the last render, by id. */
   #markers = new Map();
 
+  /**
+   * Unsaved looks from open edit dialogs, by marker id: drawn instead of the stored marker (or
+   * in addition, for a marker not created yet) so changes show on the map while editing.
+   */
+  #previews = new Map();
+
+  #previewTimer = null;
+
   /** Running reveal animations. */
   #animations = new Set();
 
@@ -459,6 +467,10 @@ export class AtlasMarkerLayer extends BaseLayer {
     this.#hideTooltip();
     this.#stopAnimations();
     this.#markers.clear();
+    // Previews belong to the scene being left (its edit dialogs save to that scene)
+    this.#previews.clear();
+    clearTimeout(this.#previewTimer);
+    this.#previewTimer = null;
     this.fog?.destroy();
     this.peaks?.destroy();
     this.sky?.destroy({ children: true });
@@ -481,14 +493,17 @@ export class AtlasMarkerLayer extends BaseLayer {
   async refreshMarkers() {
     if ( !this.pins ) return;
     const renderId = ++this.#renderId;
-    const markers = getVisibleMarkers();
+    const markers = this.#withPreviews(getVisibleMarkers());
 
     // Preload image icons (Font Awesome glyphs need no loading)
     const textures = new Map();
     const sources = new Set(markers.filter(m => (m.type === "pin") && this.#usesImage(m)).map(m => m.icon));
     await Promise.all([...sources].map(async src => {
       try { textures.set(src, await compat.loadTexture(src)); }
-      catch(err) { console.warn(`${MODULE_ID} | Could not load icon ${src}`, err); }
+      catch(err) {
+        // A path still being typed in an edit dialog is no error worth reporting
+        if ( ![...this.#previews.values()].some(p => p.icon === src) ) console.warn(`${MODULE_ID} | Could not load icon ${src}`, err);
+      }
     }));
     if ( (renderId !== this.#renderId) || !this.pins || this.destroyed ) return;
 
@@ -523,6 +538,52 @@ export class AtlasMarkerLayer extends BaseLayer {
     this.updateVisibility();
     // Keep the selection (and its handles) across saves
     if ( !this.#vertexDrag ) this.#drawHandles();
+  }
+
+  /* -------------------------------------------- */
+  /*  Live preview while editing                  */
+  /* -------------------------------------------- */
+
+  /**
+   * Show a marker on the map as the edit dialog currently describes it, without saving.
+   * Redraws are bundled, so typing or dragging a slider stays smooth.
+   * @param {object} marker  The complete marker as it would be saved
+   */
+  setPreview(marker) {
+    if ( !marker?.id ) return;
+    this.#previews.set(marker.id, marker);
+    this.#schedulePreviewRefresh();
+  }
+
+  /**
+   * Drop the preview of a marker and show it as stored again.
+   * @param {string} id
+   * @param {{refresh?: boolean}} [options]  refresh: false when a save will redraw anyway
+   */
+  clearPreview(id, { refresh = true } = {}) {
+    if ( !this.#previews.delete(id) ) return;
+    if ( refresh ) this.#schedulePreviewRefresh();
+  }
+
+  isPreview(id) {
+    return this.#previews.has(id);
+  }
+
+  #schedulePreviewRefresh() {
+    clearTimeout(this.#previewTimer);
+    this.#previewTimer = setTimeout(() => {
+      this.#previewTimer = null;
+      if ( this.pins && !this.destroyed ) this.refreshMarkers();
+    }, 60);
+  }
+
+  /** The visible markers with unsaved previews applied; a new marker being created is added. */
+  #withPreviews(markers) {
+    if ( !this.#previews.size ) return markers;
+    const out = markers.map(m => this.#previews.get(m.id) ?? m);
+    const shown = new Set(out.map(m => m.id));
+    for ( const p of this.#previews.values() ) if ( !shown.has(p.id) ) out.push(p);
+    return out;
   }
 
   /* -------------------------------------------- */
@@ -819,8 +880,11 @@ export class AtlasMarkerLayer extends BaseLayer {
   #buildMarker(m, state, textures) {
     const isGM = game.user.isGM;
     const objects = [];
+    // A marker shown with unsaved changes can't be dragged or clicked: that would save the preview
+    const preview = this.#previews.has(m.id);
     const add = (obj, { passive = false, alpha = 1 } = {}) => {
       if ( !obj ) return;
+      passive ||= preview;
       obj.marker = m;
       obj.atlasPassive = passive;
       obj.alpha = alpha;

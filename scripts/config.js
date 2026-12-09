@@ -1,5 +1,5 @@
 import {
-  compat, t, setting, escapeHTML, displayName,
+  LAYER_NAME, compat, t, setting, escapeHTML, displayName,
   STATES, STATE_ICONS, TIERS, SHAPES, AREA_STYLES, LINE_STYLES, LABEL_STYLES, BADGES, GLYPHS, DEFAULT_GLYPH,
   stateOf, tierOf, ensureRumorOffset, getMarkers, categoriesOf, saveMarker, deleteMarker, rememberStyle
 } from "./common.js";
@@ -357,6 +357,7 @@ function activateGlyphPicker(form) {
   form.querySelectorAll(".atlas-glyph").forEach(button => button.addEventListener("click", () => {
     input.value = button.dataset.glyph;
     form.querySelectorAll(".atlas-glyph").forEach(b => b.classList.toggle("active", b === button));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
   }));
 }
 
@@ -368,11 +369,11 @@ const NUMBER_MIN = { iconSize: 8, fontSize: 4, lineWidth: 1, rumorRadius: 0 };
 const currentMarker = id => getMarkers().find(m => m.id === id);
 
 /** Read the dialog form into marker fields. */
-function readForm(button) {
-  const data = foundry.utils.expandObject(new compat.FormDataExtended(button.form).object);
+function readForm(form) {
+  const data = foundry.utils.expandObject(new compat.FormDataExtended(form).object);
   // An emptied field must clear the value (e.g. remove the image), even if the form data leaves
   // it out or as null
-  for ( const el of button.form.elements ) {
+  for ( const el of form.elements ) {
     if ( !el.name || el.disabled || el.name.includes(".") || ["checkbox", "radio", "button", "submit"].includes(el.type) ) continue;
     if ( (data[el.name] === undefined) || (data[el.name] === null) ) data[el.name] = el.value;
   }
@@ -387,47 +388,15 @@ function readForm(button) {
 }
 
 /**
- * Open the create/edit dialog for a GM marker. Saves or deletes as chosen.
- * @param {object} marker
- * @param {{isNew?: boolean}} options
+ * The marker as it would be saved with these form values: merged onto the stored marker, numbers
+ * that were left empty fall back to the old value. Used for saving and for the live preview.
+ * @param {object} current  The marker as stored now (or the new marker)
+ * @param {object} result   Form values from readForm
+ * @param {object} [rumor]  Per dialog: keeps a rumor circle placed once in the same spot while
+ *                          the preview redraws, and saves it where it was shown
  */
-export async function editMarker(marker, { isNew = false } = {}) {
-  const typeLabel = t(`Types.${marker.type}`);
-  const buttons = [{
-    action: "save",
-    label: t("Buttons.Save"),
-    icon: "fa-solid fa-floppy-disk",
-    default: true,
-    callback: (event, button) => readForm(button)
-  }];
-  // Save, and also keep the look as a template (offered next to the creation tools)
-  buttons.push({
-    action: "template",
-    label: t("Buttons.SaveTemplate"),
-    icon: "fa-solid fa-stamp",
-    callback: (event, button) => ({ ...readForm(button), asTemplate: true })
-  });
-  if ( !isNew ) buttons.push({ action: "delete", label: t("Buttons.Delete"), icon: "fa-solid fa-trash", callback: () => "delete" });
-  buttons.push({ action: "cancel", label: t("Buttons.Cancel"), icon: "fa-solid fa-xmark" });
-
-  const result = await compat.DialogV2.wait({
-    window: { title: t(isNew ? "Config.TitleNew" : "Config.TitleEdit", { type: typeLabel }), icon: "fa-solid fa-map-location-dot" },
-    classes: ["atlas-markers-config"],
-    position: { width: 520 },
-    content: buildConfigForm(marker),
-    buttons,
-    render: (event, arg) => activateConfigListeners(dialogElement(arg)),
-    rejectClose: false
-  });
-
-  if ( !result || (result === "cancel") ) return;
-  if ( result === "delete" ) return confirmDelete(marker);
-  const asTemplate = !!result.asTemplate;
-  delete result.asTemplate;
-
-  // Merge onto the marker as it is now: it may have been moved or changed while the dialog was open
-  const current = isNew ? marker : (currentMarker(marker.id) ?? marker);
-  const previousState = stateOf(current);
+function mergeEdits(current, result, rumor = {}) {
+  result = { ...result };
   for ( const [key, fallback] of Object.entries(NUMBER_FIELDS) ) {
     if ( !(key in result) ) continue;
     const n = Number(result[key]);
@@ -439,14 +408,110 @@ export async function editMarker(marker, { isNew = false } = {}) {
   const updated = { ...foundry.utils.deepClone(current), ...result };
   updated.hidden = false; // legacy v0.1 flag, replaced by `state`
   updated.tier = Number(updated.tier);
-  if ( marker.type === "pin" ) updated.rumorFuzzy = !!result.rumorFuzzy;
-  if ( marker.type === "route" ) updated.showTravel = !!result.showTravel;
-  if ( marker.type === "area" ) updated.clouds = !!result.clouds;
+  if ( current.type === "pin" ) updated.rumorFuzzy = !!result.rumorFuzzy;
+  if ( current.type === "route" ) updated.showTravel = !!result.showTravel;
+  if ( current.type === "area" ) updated.clouds = !!result.clouds;
   updated.autoDiscover = !!result.autoDiscover;
-  if ( (updated.type === "label") && !updated.name?.trim() ) return; // an empty label has nothing to show
-  if ( stateOf(updated) === "rumor" ) ensureRumorOffset(updated);
+  if ( stateOf(updated) === "rumor" ) {
+    if ( Number.isFinite(rumor.x) ) {
+      updated.rumorX = rumor.x;
+      updated.rumorY = rumor.y;
+    }
+    ensureRumorOffset(updated); // keeps it unless it no longer fits the radius
+    rumor.x = updated.rumorX;
+    rumor.y = updated.rumorY;
+  }
+  return updated;
+}
+
+/**
+ * Show every change in the dialog on the map right away, without saving: the layer draws the
+ * marker with the form's values until the dialog closes.
+ * @param {HTMLElement} root    The dialog
+ * @param {object} marker       The marker being edited (or created)
+ * @param {(form: HTMLFormElement) => object} build  Form → complete marker
+ */
+function activateLivePreview(root, marker, build) {
+  const form = root.querySelector("form") ?? root;
+  const update = () => {
+    const layer = canvas[LAYER_NAME];
+    if ( !layer || (canvas.scene?.id !== marker.sceneId) ) return; // the map shows another scene now
+    try { layer.setPreview(build(form)); }
+    catch(err) { console.warn("Live preview failed", err); }
+  };
+  form.addEventListener("input", update);
+  form.addEventListener("change", update);
+}
+
+/**
+ * Open the create/edit dialog for a GM marker. Saves or deletes as chosen.
+ * @param {object} marker
+ * @param {{isNew?: boolean}} options
+ */
+export async function editMarker(marker, { isNew = false } = {}) {
+  const typeLabel = t(`Types.${marker.type}`);
+  const buttons = [{
+    action: "save",
+    label: t("Buttons.Save"),
+    icon: "fa-solid fa-floppy-disk",
+    default: true,
+    callback: (event, button) => readForm(button.form)
+  }];
+  // Save, and also keep the look as a template (offered next to the creation tools)
+  buttons.push({
+    action: "template",
+    label: t("Buttons.SaveTemplate"),
+    icon: "fa-solid fa-stamp",
+    callback: (event, button) => ({ ...readForm(button.form), asTemplate: true })
+  });
+  if ( !isNew ) buttons.push({ action: "delete", label: t("Buttons.Delete"), icon: "fa-solid fa-trash", callback: () => "delete" });
+  buttons.push({ action: "cancel", label: t("Buttons.Cancel"), icon: "fa-solid fa-xmark" });
+
+  // Live preview on the map; the stored marker is only changed on save
+  const sceneId = canvas.scene?.id;
+  const stored = () => (isNew ? marker : (currentMarker(marker.id) ?? marker));
+  const endPreview = refresh => canvas[LAYER_NAME]?.clearPreview(marker.id, { refresh });
+  const rumor = {};
+  let result;
+  try {
+    result = await compat.DialogV2.wait({
+      window: { title: t(isNew ? "Config.TitleNew" : "Config.TitleEdit", { type: typeLabel }), icon: "fa-solid fa-map-location-dot" },
+      classes: ["atlas-markers-config"],
+      position: { width: 520 },
+      content: buildConfigForm(marker),
+      buttons,
+      render: (event, arg) => {
+        const root = dialogElement(arg);
+        activateConfigListeners(root);
+        activateLivePreview(root, { ...marker, sceneId }, form => mergeEdits(stored(), readForm(form), rumor));
+      },
+      rejectClose: false
+    });
+  }
+  catch(err) {
+    endPreview(true);
+    throw err;
+  }
+  // Saving redraws the map anyway; otherwise go back to the stored look now
+  const saving = result && (result !== "cancel") && (result !== "delete");
+  endPreview(!saving || (canvas.scene?.id !== sceneId));
+
+  if ( !result || (result === "cancel") ) return;
+  if ( result === "delete" ) return confirmDelete(marker);
+  const asTemplate = !!result.asTemplate;
+  delete result.asTemplate;
+
+  // Merge onto the marker as it is now: it may have been moved or changed while the dialog was open
+  const current = stored();
+  const previousState = stateOf(current);
+  const updated = mergeEdits(current, result, rumor);
+  if ( (updated.type === "label") && !updated.name?.trim() ) { // an empty label has nothing to show
+    canvas[LAYER_NAME]?.refreshMarkers(); // drop the preview that was kept for the save
+    return;
+  }
   rememberStyle(updated);
-  await saveMarker(updated);
+  // Nothing changed → no scene update → no redraw: drop the kept preview ourselves
+  if ( !(await saveMarker(updated)) ) canvas[LAYER_NAME]?.refreshMarkers();
   if ( asTemplate ) await promptTemplate(updated);
   // Newly created markers appear quietly; revealing an existing one is announced and opens the fog
   if ( !isNew ) {
@@ -486,17 +551,35 @@ export async function editNote(note, { isNew = false } = {}) {
   if ( !isNew ) buttons.push({ action: "delete", label: t("Buttons.Delete"), icon: "fa-solid fa-trash", callback: () => "delete" });
   buttons.push({ action: "cancel", label: t("Buttons.Cancel"), icon: "fa-solid fa-xmark" });
 
-  const result = await compat.DialogV2.wait({
-    window: { title: t(isNew ? "Note.TitleNew" : "Note.TitleEdit"), icon: "fa-solid fa-feather" },
-    classes: ["atlas-markers-config", "atlas-note-config"],
-    position: { width: 420 },
-    content,
-    buttons,
-    render: (event, arg) => activateGlyphPicker(dialogElement(arg).querySelector("form") ?? dialogElement(arg)),
-    rejectClose: false
-  });
+  const sceneId = canvas.scene?.id;
+  const stored = () => (isNew ? note : (currentMarker(note.id) ?? note));
+  const merge = (current, data) => ({ ...current, ...data, shared: !!data.shared });
+  const endPreview = refresh => canvas[LAYER_NAME]?.clearPreview(note.id, { refresh });
+  let result;
+  try {
+    result = await compat.DialogV2.wait({
+      window: { title: t(isNew ? "Note.TitleNew" : "Note.TitleEdit"), icon: "fa-solid fa-feather" },
+      classes: ["atlas-markers-config", "atlas-note-config"],
+      position: { width: 420 },
+      content,
+      buttons,
+      render: (event, arg) => {
+        const root = dialogElement(arg);
+        activateGlyphPicker(root.querySelector("form") ?? root);
+        activateLivePreview(root, { ...note, sceneId }, form => merge(stored(), new compat.FormDataExtended(form).object));
+      },
+      rejectClose: false
+    });
+  }
+  catch(err) {
+    endPreview(true);
+    throw err;
+  }
+  // A GM saves directly (redraw follows); a player's note goes through the GM, so show the stored
+  // look until it comes back
+  const saving = result && (result !== "cancel") && (result !== "delete") && game.user.isGM;
+  endPreview(!saving || (canvas.scene?.id !== sceneId));
   if ( !result || (result === "cancel") ) return;
   if ( result === "delete" ) return confirmDelete(note, () => removeNote(note));
-  const current = isNew ? note : (currentMarker(note.id) ?? note);
-  await saveNote({ ...current, ...result, shared: !!result.shared });
+  if ( !(await saveNote(merge(stored(), result))) && game.user.isGM ) canvas[LAYER_NAME]?.refreshMarkers();
 }
