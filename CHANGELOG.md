@@ -4,6 +4,8 @@ Neue Einträge kommen unter „Unveröffentlicht“; das Release-Skript macht da
 
 ## [Unveröffentlicht]
 
+## 0.8.4 – 2026-12-09
+
 **Behoben**
 - Routen, Gebiete und Bogen-Beschriftungen mit gewählter Vorlage lassen sich wieder zeichnen: Jeder Klick begann eine neue Linie und verwarf die bisherige, sodass nichts gespeichert wurde.
 
