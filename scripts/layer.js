@@ -1347,7 +1347,9 @@ export class AtlasMarkerLayer extends BaseLayer {
   }
 
   #addPoint(mode, pos, template = null) {
-    if ( this.#drawing && ((this.#drawing.mode !== mode) || (this.#drawing.template !== template)) ) this.cancelDrawing();
+    // Templates are rebuilt on every lookup: compare by id, or every click would start a new line
+    const sameTemplate = (this.#drawing?.template?.id ?? null) === (template?.id ?? null);
+    if ( this.#drawing && ((this.#drawing.mode !== mode) || !sameTemplate) ) this.cancelDrawing();
     if ( !this.#drawing ) {
       this.#drawing = { mode, pts: [], template };
       window.addEventListener("pointermove", this.#onDrawMove);
