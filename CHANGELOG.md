@@ -4,6 +4,8 @@ Neue Einträge kommen unter „Unveröffentlicht“; das Release-Skript macht da
 
 ## [Unveröffentlicht]
 
+## 0.8.3 – 2026-12-09
+
 **Neu**
 - Live-Vorschau beim Bearbeiten: Jede Änderung im Bearbeiten-Fenster eines Markers oder einer eigenen Notiz zeigt sich sofort auf der Karte – Symbol, Form, Farben, Größe, Schrift, Stil, Wissensstand, auch das Gerücht. So lässt sich in Ruhe ausprobieren. Gespeichert wird erst mit „Speichern“; „Abbrechen“ oder Schließen stellt den alten Stand wieder her. Neue Marker erscheinen schon beim Ausfüllen. Solange das Fenster offen ist, lässt sich der Marker nicht verschieben.
 
